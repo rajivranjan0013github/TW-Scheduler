@@ -286,9 +286,9 @@ export const CreatorCampaigns = () => {
 
       if (!downloadBlob) {
         const candidateUrls = [
+          getAssetUrl(media.url),
           media._id ? `${API_BASE_URL}/api/media/${media._id}/download` : null,
           getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true }),
-          getAssetUrl(media.url),
         ].filter(Boolean);
 
         for (const candidateUrl of candidateUrls) {

@@ -889,9 +889,9 @@ export const CreatorSchedulePost = () => {
       const fileName = media?.name || media?.url?.split('/').pop()?.split('?')[0] || 'post-media.mp4';
       let downloadBlob = null;
       const candidateUrls = [
+        mediaUrl,
         media._id ? `${API_BASE_URL}/api/media/${media._id}/download` : null,
         getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true }),
-        mediaUrl,
       ].filter(Boolean);
 
       for (const candidateUrl of candidateUrls) {
