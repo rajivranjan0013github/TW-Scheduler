@@ -250,41 +250,8 @@ export const CreatorCampaigns = () => {
     try {
       const fileName = getMediaFileName(media);
 
-      // Must invoke navigator.share synchronously before any `await` so the browser preserves the user gesture
-      if (typeof navigator.share === 'function' && window.isSecureContext) {
-        const cached = shareBlobRef.current;
-        const cachedBlob = cached?.postId === post._id && cached?.mediaUrl === media.url
-          ? cached.blob
-          : null;
-
-        if (cachedBlob) {
-          try {
-            const file = new File([cachedBlob], fileName, { type: cachedBlob.type || 'video/mp4' });
-            if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-              const sharePromise = navigator.share({
-                files: [file],
-                title: fileName,
-                text: post.caption || '',
-              });
-              await sharePromise;
-              await markPostDownloaded(post);
-              return;
-            }
-          } catch (fileShareError) {
-            if (fileShareError.name === 'AbortError') return;
-            console.warn('File share failed, falling back to browser download:', fileShareError);
-          }
-        }
-      }
-
-      await markPostDownloaded(post);
-
-      // Fallback: fetch the actual video blob (never an HTML page) and trigger same-origin blob download
-      let downloadBlob = shareBlobRef.current?.postId === post._id && shareBlobRef.current?.mediaUrl === media.url
-        ? shareBlobRef.current.blob
-        : null;
-
-      if (!downloadBlob) {
+      // Helper to fetch the video directly from R2 (with backend fallbacks)
+      const fetchVideoBlob = async () => {
         const candidateUrls = [
           getAssetUrl(media.url),
           media._id ? `${API_BASE_URL}/api/media/${media._id}/download` : null,
@@ -304,15 +271,98 @@ export const CreatorCampaigns = () => {
             if (contentType.includes('text/html')) continue;
             const candidateBlob = await res.blob();
             if (candidateBlob && candidateBlob.size > 0 && !String(candidateBlob.type || '').includes('text/html')) {
-              downloadBlob = candidateBlob;
-              break;
+              return candidateBlob;
             }
           } catch {
             // Try next candidate URL
           }
         }
+        return null;
+      };
+
+      const canNativeShare = typeof navigator.share === 'function' && window.isSecureContext;
+
+      // 1. If we already have the blob cached, invoke navigator.share SYNCHRONOUSLY before any `await`
+      //    so iOS/Android Safari preserves the user gesture and opens the Share Sheet directly.
+      if (canNativeShare) {
+        const cached = shareBlobRef.current;
+        const cachedBlob = cached?.postId === post._id && cached?.mediaUrl === media.url
+          ? cached.blob
+          : null;
+
+        if (cachedBlob) {
+          try {
+            const file = new File([cachedBlob], fileName, { type: cachedBlob.type || 'video/mp4' });
+            if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+              await navigator.share({
+                files: [file],
+                title: fileName,
+                text: post.caption || '',
+              });
+              await markPostDownloaded(post);
+              return;
+            }
+          } catch (fileShareError) {
+            if (fileShareError.name === 'AbortError') return;
+            console.warn('Cached file share failed:', fileShareError);
+          }
+        }
+
+        // 2. Blob wasn't ready yet: fetch it from R2, cache it, and attempt the Share Sheet.
+        //    Do NOT fall back to <a download> on iOS/mobile (which opens the Quick Look file preview screen).
+        setPostedToast({
+          type: 'pending',
+          message: `Preparing "${fileName}" for sharing…`,
+        });
+        const fetchedBlob = await fetchVideoBlob();
+        if (!fetchedBlob) {
+          throw new Error('Could not download the video file. Please try again.');
+        }
+
+        shareBlobRef.current = {
+          postId: post._id,
+          mediaUrl: media.url,
+          blob: fetchedBlob,
+        };
+
+        const file = new File([fetchedBlob], fileName, { type: fetchedBlob.type || 'video/mp4' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              files: [file],
+              title: fileName,
+              text: post.caption || '',
+            });
+            await markPostDownloaded(post);
+            return;
+          } catch (shareErr) {
+            if (shareErr.name === 'AbortError') return;
+            // Browser expired the user gesture during the download; the blob is now cached,
+            // so the very next tap will open the Share Sheet instantaneously & synchronously!
+            if (shareErr.name === 'NotAllowedError') {
+              setPostedToast({
+                type: 'marked',
+                message: `Video ready! Tap Share again to open the Share Sheet.`,
+              });
+              return;
+            }
+            throw shareErr;
+          }
+        }
+
+        // Native file sharing unsupported on this browser: share URL directly
+        await markPostDownloaded(post);
+        await navigator.share({
+          title: fileName,
+          text: post.caption || '',
+          url: getAssetUrl(media.url),
+        });
+        return;
       }
 
+      // 3. Desktop fallback (no navigator.share): fetch real video blob directly from R2 and save file
+      await markPostDownloaded(post);
+      const downloadBlob = await fetchVideoBlob();
       if (!downloadBlob) {
         throw new Error('Could not download the video file. Please try again.');
       }
