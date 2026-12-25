@@ -887,15 +887,46 @@ export const CreatorSchedulePost = () => {
         throw new Error(err.message || 'Could not mark post as downloaded.');
       }
       const fileName = media?.name || media?.url?.split('/').pop()?.split('?')[0] || 'post-media.mp4';
-      const proxyDownloadUrl = getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true });
+      let downloadBlob = null;
+      const candidateUrls = [
+        media._id ? `${API_BASE_URL}/api/media/${media._id}/download` : null,
+        getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true }),
+        mediaUrl,
+      ].filter(Boolean);
+
+      for (const candidateUrl of candidateUrls) {
+        try {
+          const res = await fetch(
+            candidateUrl,
+            candidateUrl.includes('/api/media/') && candidateUrl.endsWith('/download')
+              ? { headers: withHandlerPreviewHeaders({ Authorization: `Bearer ${token}` }) }
+              : undefined
+          );
+          if (!res.ok) continue;
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('text/html')) continue;
+          const candidateBlob = await res.blob();
+          if (candidateBlob && candidateBlob.size > 0 && !String(candidateBlob.type || '').includes('text/html')) {
+            downloadBlob = candidateBlob;
+            break;
+          }
+        } catch {
+          // Try next candidate URL
+        }
+      }
+
+      if (!downloadBlob) {
+        throw new Error('Could not download the video file. Please try again.');
+      }
+
+      const objectUrl = URL.createObjectURL(downloadBlob);
       const link = document.createElement('a');
-      link.href = proxyDownloadUrl;
+      link.href = objectUrl;
       link.download = fileName;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
       queryClient.invalidateQueries({ queryKey: ['creator', handlerPreviewUserId, 'scheduled-posts'] });
       setStatusMessage({
         type: 'success',

@@ -279,19 +279,55 @@ export const CreatorCampaigns = () => {
 
       await markPostDownloaded(post);
 
-      // Fallback: trigger direct file download + show helpful inline toast
-      const downloadUrl = getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true });
+      // Fallback: fetch the actual video blob (never an HTML page) and trigger same-origin blob download
+      let downloadBlob = shareBlobRef.current?.postId === post._id && shareBlobRef.current?.mediaUrl === media.url
+        ? shareBlobRef.current.blob
+        : null;
+
+      if (!downloadBlob) {
+        const candidateUrls = [
+          media._id ? `${API_BASE_URL}/api/media/${media._id}/download` : null,
+          getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true }),
+          getAssetUrl(media.url),
+        ].filter(Boolean);
+
+        for (const candidateUrl of candidateUrls) {
+          try {
+            const res = await fetch(
+              candidateUrl,
+              candidateUrl.includes('/api/media/') && candidateUrl.endsWith('/download')
+                ? { headers: withHandlerPreviewHeaders({ Authorization: `Bearer ${token}` }) }
+                : undefined
+            );
+            if (!res.ok) continue;
+            const contentType = (res.headers.get('content-type') || '').toLowerCase();
+            if (contentType.includes('text/html')) continue;
+            const candidateBlob = await res.blob();
+            if (candidateBlob && candidateBlob.size > 0 && !String(candidateBlob.type || '').includes('text/html')) {
+              downloadBlob = candidateBlob;
+              break;
+            }
+          } catch {
+            // Try next candidate URL
+          }
+        }
+      }
+
+      if (!downloadBlob) {
+        throw new Error('Could not download the video file. Please try again.');
+      }
+
+      const objectUrl = URL.createObjectURL(downloadBlob);
       const link = document.createElement('a');
-      link.href = downloadUrl;
+      link.href = objectUrl;
       link.download = fileName;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
       setPostedToast({
         type: 'marked',
-        message: `Downloading "${fileName}"${post.caption?.trim() ? ' (caption copied)' : ''}. Post it manually, then tap Mark Posted.`,
+        message: `Downloaded "${fileName}"${post.caption?.trim() ? ' (caption copied)' : ''}. Post it manually, then tap Mark Posted.`,
       });
     } catch (err) {
       if (err.name !== 'AbortError') {
