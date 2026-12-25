@@ -915,19 +915,37 @@ export const CreatorCampaigns = () => {
 
   // Collect ONLY the single next actionable manual video for each visible account card (never the whole backlog)
   const nextQueueMediaList = [];
+  const keepCacheUrls = [];
   const seenPreloadUrls = new Set();
+  const seenKeepUrls = new Set();
   campaignQueueViews.forEach(({ accountQueues }) => {
     accountQueues.forEach((group) => {
       const nextPost = group.nextPost;
-      if (!nextPost || nextPost.scheduleMode === 'auto' || isAwaitingPostedDecision(nextPost)) return;
+      if (!nextPost || nextPost.scheduleMode === 'auto') return;
       const media = getPrimaryMedia(nextPost);
-      if (media?.url && !seenPreloadUrls.has(media.url)) {
+      if (!media?.url) return;
+      // Keep videos in cache while awaiting Not Posted / Mark as Posted so tapping Not Posted never re-downloads!
+      if (!seenKeepUrls.has(media.url)) {
+        seenKeepUrls.add(media.url);
+        keepCacheUrls.push(media.url);
+      }
+      if (isAwaitingPostedDecision(nextPost)) return;
+      if (!seenPreloadUrls.has(media.url)) {
         seenPreloadUrls.add(media.url);
         nextQueueMediaList.push({ url: media.url, name: getMediaFileName(media) });
       }
     });
   });
   const preloadUrlsKey = nextQueueMediaList.map((item) => `${item.url}::${item.name}`).join('|');
+  const keepCacheUrlsKey = keepCacheUrls.join('|');
+
+  useEffect(() => {
+    const keepResolvedUrls = keepCacheUrlsKey
+      ? keepCacheUrlsKey.split('|').filter(Boolean).map((url) => getAssetUrl(url))
+      : [];
+    // Only delete cached videos that are no longer the next post (or awaiting decision) on any card
+    void pruneCachedShareFiles(keepResolvedUrls);
+  }, [keepCacheUrlsKey]);
 
   useEffect(() => {
     if (!preloadUrlsKey) {
@@ -1023,8 +1041,6 @@ export const CreatorCampaigns = () => {
     };
 
     const runQueue = async () => {
-      // Automatically delete old videos from memory + disk that are no longer next in any queue
-      await pruneCachedShareFiles(items.map((item) => getAssetUrl(item.url)));
       for (const item of items) {
         if (cancelled) break;
         await downloadOne(item);
