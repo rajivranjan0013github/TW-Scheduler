@@ -54,7 +54,7 @@ export const CreatorCampaigns = () => {
   const [openQueueMenuId, setOpenQueueMenuId] = useState(null);
   const [postedToast, setPostedToast] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [preloadState, setPreloadState] = useState({ url: '', status: 'idle', percent: 0 });
+  const [preloadMap, setPreloadMap] = useState({});
   const shareBlobsRef = useRef(new Map());
   const lastDataRefreshAtRef = useRef(0);
   const foregroundRefreshInFlightRef = useRef(false);
@@ -348,7 +348,7 @@ export const CreatorCampaigns = () => {
         }
 
         shareBlobsRef.current.set(media.url, fetchedBlob);
-        setPreloadState({ url: media.url, status: 'ready', percent: 100 });
+        setPreloadMap((prev) => ({ ...prev, [media.url]: { status: 'ready', percent: 100 } }));
 
         const file = buildShareFile(fetchedBlob);
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
@@ -916,65 +916,116 @@ export const CreatorCampaigns = () => {
     accountQueues: getAccountQueueGroups(camp),
   }));
 
-  const preloadUrlsKey = nextShareMedia?.url || '';
+  // Collect ONLY the single next actionable manual video for each visible account card (never the whole backlog)
+  const nextQueueMediaList = [];
+  const seenPreloadUrls = new Set();
+  campaignQueueViews.forEach(({ accountQueues }) => {
+    accountQueues.forEach((group) => {
+      const nextPost = group.nextPost;
+      if (!nextPost || nextPost.scheduleMode === 'auto' || isAwaitingPostedDecision(nextPost)) return;
+      const media = getPrimaryMedia(nextPost);
+      if (media?.url && !seenPreloadUrls.has(media.url)) {
+        seenPreloadUrls.add(media.url);
+        nextQueueMediaList.push({ url: media.url, name: getMediaFileName(media) });
+      }
+    });
+  });
+  const preloadUrlsKey = nextQueueMediaList.map((item) => `${item.url}::${item.name}`).join('|');
 
   useEffect(() => {
     if (!preloadUrlsKey) {
       return undefined;
     }
 
-    // Evict any previously cached videos that are no longer the next video in line
-    for (const key of shareBlobsRef.current.keys()) {
-      if (key !== preloadUrlsKey) {
-        shareBlobsRef.current.delete(key);
-      }
-    }
-
-    if (shareBlobsRef.current.has(preloadUrlsKey)) {
-      return undefined;
-    }
+    const items = preloadUrlsKey.split('|').filter(Boolean).map((entry) => {
+      const sepIdx = entry.indexOf('::');
+      return {
+        url: sepIdx >= 0 ? entry.slice(0, sepIdx) : entry,
+        name: sepIdx >= 0 ? entry.slice(sepIdx + 2) : 'video.mp4',
+      };
+    });
 
     let cancelled = false;
-    const xhr = new XMLHttpRequest();
-    xhr.open('GET', getAssetUrl(preloadUrlsKey), true);
-    xhr.responseType = 'blob';
+    let activeXhr = null;
 
-    xhr.onprogress = (event) => {
-      if (cancelled || !event.lengthComputable || event.total <= 0) return;
-      const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
-      setPreloadState({ url: preloadUrlsKey, status: 'loading', percent });
-    };
+    const downloadOne = (item) => new Promise((resolve) => {
+      if (cancelled || shareBlobsRef.current.has(item.url)) {
+        resolve();
+        return;
+      }
 
-    xhr.onload = () => {
-      if (cancelled) return;
-      const blob = xhr.response;
-      const contentType = String(xhr.getResponseHeader('content-type') || blob?.type || '').toLowerCase();
-      if (xhr.status >= 200 && xhr.status < 300 && blob && blob.size > 0 && !contentType.includes('text/html')) {
-        const prebuiltName = getMediaFileName(nextShareMedia);
-        const isImage = /\.(png|jpe?g|webp|gif)$/i.test(prebuiltName);
-        const safeType = (contentType.startsWith('video/') || contentType.startsWith('image/'))
-          ? contentType.split(';')[0].trim()
-          : (isImage ? 'image/jpeg' : 'video/mp4');
-        const prebuiltFile = new File([blob], prebuiltName, { type: safeType });
-        shareBlobsRef.current.set(preloadUrlsKey, prebuiltFile);
-        setPreloadState({ url: preloadUrlsKey, status: 'ready', percent: 100 });
-      } else {
-        setPreloadState({ url: preloadUrlsKey, status: 'error', percent: 0 });
+      const xhr = new XMLHttpRequest();
+      activeXhr = xhr;
+      xhr.open('GET', getAssetUrl(item.url), true);
+      xhr.responseType = 'blob';
+
+      setPreloadMap((prev) => ({
+        ...prev,
+        [item.url]: { status: 'loading', percent: 0 },
+      }));
+
+      xhr.onprogress = (event) => {
+        if (cancelled || !event.lengthComputable || event.total <= 0) return;
+        const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+        setPreloadMap((prev) => ({
+          ...prev,
+          [item.url]: { status: 'loading', percent },
+        }));
+      };
+
+      xhr.onload = () => {
+        if (cancelled) {
+          resolve();
+          return;
+        }
+        const blob = xhr.response;
+        const contentType = String(xhr.getResponseHeader('content-type') || blob?.type || '').toLowerCase();
+        if (xhr.status >= 200 && xhr.status < 300 && blob && blob.size > 0 && !contentType.includes('text/html')) {
+          const isImage = /\.(png|jpe?g|webp|gif)$/i.test(item.name);
+          const safeType = (contentType.startsWith('video/') || contentType.startsWith('image/'))
+            ? contentType.split(';')[0].trim()
+            : (isImage ? 'image/jpeg' : 'video/mp4');
+          const prebuiltFile = new File([blob], item.name, { type: safeType });
+          shareBlobsRef.current.set(item.url, prebuiltFile);
+          setPreloadMap((prev) => ({
+            ...prev,
+            [item.url]: { status: 'ready', percent: 100 },
+          }));
+        } else {
+          setPreloadMap((prev) => ({
+            ...prev,
+            [item.url]: { status: 'error', percent: 0 },
+          }));
+        }
+        resolve();
+      };
+
+      xhr.onerror = () => {
+        if (!cancelled) {
+          setPreloadMap((prev) => ({
+            ...prev,
+            [item.url]: { status: 'error', percent: 0 },
+          }));
+        }
+        resolve();
+      };
+
+      xhr.onabort = () => resolve();
+      xhr.send();
+    });
+
+    const runQueue = async () => {
+      for (const item of items) {
+        if (cancelled) break;
+        await downloadOne(item);
       }
     };
 
-    xhr.onerror = () => {
-      if (!cancelled) {
-        setPreloadState({ url: preloadUrlsKey, status: 'error', percent: 0 });
-      }
-    };
-
-    setPreloadState({ url: preloadUrlsKey, status: 'loading', percent: 0 });
-    xhr.send();
+    void runQueue();
 
     return () => {
       cancelled = true;
-      xhr.abort();
+      if (activeXhr) activeXhr.abort();
     };
   }, [preloadUrlsKey]);
 
@@ -1129,16 +1180,15 @@ export const CreatorCampaigns = () => {
                       const canBypassCooldown = queuePost && postingCooldown.isLocked;
 
                       const queueMediaUrl = queuePost ? (getPrimaryMedia(queuePost)?.url || '') : '';
+                      const cardPreload = queueMediaUrl ? preloadMap[queueMediaUrl] : null;
                       const isCardDownloading = Boolean(queueMediaUrl)
                         && !awaitingPostedDecision
-                        && preloadState.url === queueMediaUrl
-                        && preloadState.status === 'loading';
+                        && cardPreload?.status === 'loading';
                       const isCardSharing = Boolean(queuePost) && sharingPostId === queuePost._id;
                       const isCardReady = Boolean(queueMediaUrl)
                         && !awaitingPostedDecision
                         && !isCardSharing
-                        && preloadState.url === queueMediaUrl
-                        && preloadState.status === 'ready';
+                        && cardPreload?.status === 'ready';
                       const cardGlowClass = (isCardDownloading || isCardSharing)
                         ? 'border-[#7831d6]/70 ring-1 ring-[#7831d6]/50 shadow-[0_0_28px_rgba(120,49,214,0.32)]'
                         : isCardReady
@@ -1290,10 +1340,10 @@ export const CreatorCampaigns = () => {
                               <div className="space-y-2">
                                 {(() => {
                                   const queueMediaUrl = getPrimaryMedia(queuePost)?.url || '';
-                                  const isPreloadingThis = preloadState.url === queueMediaUrl && preloadState.status === 'loading';
-                                  const isReadyThis = Boolean(queueMediaUrl)
-                                    && preloadState.url === queueMediaUrl
-                                    && preloadState.status === 'ready';
+                                  const btnPreload = queueMediaUrl ? preloadMap[queueMediaUrl] : null;
+                                  const isPreloadingThis = btnPreload?.status === 'loading';
+                                  const preloadPercent = btnPreload?.percent || 0;
+                                  const isReadyThis = Boolean(queueMediaUrl) && btnPreload?.status === 'ready';
                                   return (
                                     <button
                                       type="button"
@@ -1310,7 +1360,7 @@ export const CreatorCampaigns = () => {
                                       {isPreloadingThis && (
                                         <span
                                           className="pointer-events-none absolute inset-y-0 left-0 bg-[#7831d6] transition-all duration-150"
-                                          style={{ width: `${preloadState.percent}%` }}
+                                          style={{ width: `${preloadPercent}%` }}
                                         />
                                       )}
                                       <Share2 className="relative z-10 h-4.5 w-4.5 shrink-0" />
@@ -1320,7 +1370,7 @@ export const CreatorCampaigns = () => {
                                           : postingCooldown.isLocked
                                             ? postingCooldown.label
                                             : isPreloadingThis
-                                              ? `Preparing video… ${preloadState.percent}%`
+                                              ? `Downloading video… ${preloadPercent}%`
                                               : isReadyThis
                                                 ? 'Share Video (Ready)'
                                                 : 'Share Video'}
