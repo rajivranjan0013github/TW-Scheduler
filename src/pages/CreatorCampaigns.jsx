@@ -292,30 +292,32 @@ export const CreatorCampaigns = () => {
       // 1. If we already have the blob preloaded in memory, invoke navigator.share SYNCHRONOUSLY before any `await`
       //    so iOS/Android Safari preserves the user gesture and opens the Share Sheet directly.
       if (canNativeShare) {
-        const cachedBlob = shareBlobsRef.current.get(media.url) || null;
+        const cachedEntry = shareBlobsRef.current.get(media.url) || null;
+        const cachedFile = cachedEntry instanceof File
+          ? cachedEntry
+          : (cachedEntry ? buildShareFile(cachedEntry) : null);
 
-        if (cachedBlob) {
-          const file = buildShareFile(cachedBlob);
+        if (cachedFile) {
           try {
-            if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-              // Call navigator.share FIRST before clipboard/network calls so iOS Safari keeps the user gesture
+            if (!navigator.canShare || navigator.canShare({ files: [cachedFile] })) {
+              // Invoke navigator.share immediately with the pre-built File (zero allocation on tap)
               const sharePromise = navigator.share({
-                files: [file],
+                files: [cachedFile],
                 title: fileName,
                 text: post.caption || '',
               });
+              void markPostDownloaded(post).catch(() => {});
+              await sharePromise;
               if (post.caption?.trim()) {
                 void copyToClipboard(post.caption.trim()).catch(() => {});
               }
-              void markPostDownloaded(post).catch(() => {});
-              await sharePromise;
               return;
             }
           } catch (fileShareError) {
             if (fileShareError.name === 'AbortError') return;
             // Retry with files-only payload (some iOS Safari versions reject text + files together)
             try {
-              const retryPromise = navigator.share({ files: [file] });
+              const retryPromise = navigator.share({ files: [cachedFile] });
               void markPostDownloaded(post).catch(() => {});
               await retryPromise;
               return;
@@ -948,7 +950,13 @@ export const CreatorCampaigns = () => {
       const blob = xhr.response;
       const contentType = String(xhr.getResponseHeader('content-type') || blob?.type || '').toLowerCase();
       if (xhr.status >= 200 && xhr.status < 300 && blob && blob.size > 0 && !contentType.includes('text/html')) {
-        shareBlobsRef.current.set(preloadUrlsKey, blob);
+        const prebuiltName = getMediaFileName(nextShareMedia);
+        const isImage = /\.(png|jpe?g|webp|gif)$/i.test(prebuiltName);
+        const safeType = (contentType.startsWith('video/') || contentType.startsWith('image/'))
+          ? contentType.split(';')[0].trim()
+          : (isImage ? 'image/jpeg' : 'video/mp4');
+        const prebuiltFile = new File([blob], prebuiltName, { type: safeType });
+        shareBlobsRef.current.set(preloadUrlsKey, prebuiltFile);
         setPreloadState({ url: preloadUrlsKey, status: 'ready', percent: 100 });
       } else {
         setPreloadState({ url: preloadUrlsKey, status: 'error', percent: 0 });
