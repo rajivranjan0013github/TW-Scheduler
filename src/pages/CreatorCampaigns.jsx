@@ -298,8 +298,9 @@ export const CreatorCampaigns = () => {
               if (post.caption?.trim()) {
                 void copyToClipboard(post.caption.trim()).catch(() => {});
               }
+              // Immediately transition the card to Not Posted / Mark as Posted once the Share Sheet opens
+              void markPostDownloaded(post).catch(() => {});
               await sharePromise;
-              await markPostDownloaded(post);
               return;
             }
           } catch (fileShareError) {
@@ -325,12 +326,16 @@ export const CreatorCampaigns = () => {
         const file = new File([fetchedBlob], fileName, { type: fetchedBlob.type || 'video/mp4' });
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           try {
-            await navigator.share({
+            const sharePromise = navigator.share({
               files: [file],
               title: fileName,
               text: post.caption || '',
             });
-            await markPostDownloaded(post);
+            if (post.caption?.trim()) {
+              void copyToClipboard(post.caption.trim()).catch(() => {});
+            }
+            void markPostDownloaded(post).catch(() => {});
+            await sharePromise;
             return;
           } catch (shareErr) {
             if (shareErr.name === 'AbortError') return;
@@ -1091,8 +1096,28 @@ export const CreatorCampaigns = () => {
                       const canConfirmAndContinue = Boolean(queuePost);
                       const canBypassCooldown = queuePost && postingCooldown.isLocked;
 
+                      const queueMediaUrl = queuePost ? (getPrimaryMedia(queuePost)?.url || '') : '';
+                      const isCardDownloading = Boolean(queueMediaUrl)
+                        && !awaitingPostedDecision
+                        && preloadState.url === queueMediaUrl
+                        && preloadState.status === 'loading';
+                      const isCardSharing = Boolean(queuePost) && sharingPostId === queuePost._id;
+                      const isCardReady = Boolean(queueMediaUrl)
+                        && !awaitingPostedDecision
+                        && !isCardSharing
+                        && preloadState.url === queueMediaUrl
+                        && preloadState.status === 'ready';
+                      const cardGlowClass = (isCardDownloading || isCardSharing)
+                        ? 'border-[#7831d6]/70 ring-1 ring-[#7831d6]/50 shadow-[0_0_28px_rgba(120,49,214,0.32)]'
+                        : isCardReady
+                          ? 'border-emerald-500/40 ring-1 ring-emerald-500/25 shadow-[0_0_20px_rgba(16,185,129,0.18)]'
+                          : 'border-white/10 shadow-xl';
+
                       return (
-                        <div key={`${camp._id}-${queue.accountId}`} className="rounded-xl sm:rounded-2xl border border-white/10 bg-[#0a0a0a] p-4 sm:p-5 shadow-xl transition-all">
+                        <div
+                          key={`${camp._id}-${queue.accountId}`}
+                          className={`rounded-xl sm:rounded-2xl border bg-[#0a0a0a] p-4 sm:p-5 transition-all duration-300 ${cardGlowClass}`}
+                        >
                           <div className="mb-3 sm:mb-3.5 flex items-center justify-between gap-3">
                             <div className="flex min-w-0 items-center gap-3">
                               <div className="flex items-center gap-2.5 shrink-0">
