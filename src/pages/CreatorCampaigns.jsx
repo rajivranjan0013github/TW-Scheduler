@@ -940,12 +940,16 @@ export const CreatorCampaigns = () => {
   const keepCacheUrlsKey = keepCacheUrls.join('|');
 
   useEffect(() => {
+    // NEVER prune the disk cache while posts/campaigns are still loading or errored —
+    // otherwise reopening the app sees an empty queue on render #1 and deletes every cached video!
+    if (loading || error) {
+      return;
+    }
     const keepResolvedUrls = keepCacheUrlsKey
       ? keepCacheUrlsKey.split('|').filter(Boolean).map((url) => getAssetUrl(url))
       : [];
-    // Only delete cached videos that are no longer the next post (or awaiting decision) on any card
     void pruneCachedShareFiles(keepResolvedUrls);
-  }, [keepCacheUrlsKey]);
+  }, [keepCacheUrlsKey, loading, error]);
 
   useEffect(() => {
     if (!preloadUrlsKey) {
