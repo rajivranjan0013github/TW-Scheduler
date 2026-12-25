@@ -54,7 +54,7 @@ export const CreatorCampaigns = () => {
   const [openQueueMenuId, setOpenQueueMenuId] = useState(null);
   const [postedToast, setPostedToast] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const shareBlobRef = useRef(null);
+  const shareBlobsRef = useRef(new Map());
   const lastDataRefreshAtRef = useRef(0);
   const foregroundRefreshInFlightRef = useRef(false);
 
@@ -282,13 +282,10 @@ export const CreatorCampaigns = () => {
 
       const canNativeShare = typeof navigator.share === 'function' && window.isSecureContext;
 
-      // 1. If we already have the blob cached, invoke navigator.share SYNCHRONOUSLY before any `await`
+      // 1. If we already have the blob preloaded in memory, invoke navigator.share SYNCHRONOUSLY before any `await`
       //    so iOS/Android Safari preserves the user gesture and opens the Share Sheet directly.
       if (canNativeShare) {
-        const cached = shareBlobRef.current;
-        const cachedBlob = cached?.postId === post._id && cached?.mediaUrl === media.url
-          ? cached.blob
-          : null;
+        const cachedBlob = shareBlobsRef.current.get(media.url) || null;
 
         if (cachedBlob) {
           try {
@@ -319,11 +316,7 @@ export const CreatorCampaigns = () => {
           throw new Error('Could not download the video file. Please try again.');
         }
 
-        shareBlobRef.current = {
-          postId: post._id,
-          mediaUrl: media.url,
-          blob: fetchedBlob,
-        };
+        shareBlobsRef.current.set(media.url, fetchedBlob);
 
         const file = new File([fetchedBlob], fileName, { type: fetchedBlob.type || 'video/mp4' });
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
@@ -887,32 +880,68 @@ export const CreatorCampaigns = () => {
     accountQueues: getAccountQueueGroups(camp),
   }));
 
+  const preloadMediaUrls = useMemo(() => {
+    const urls = [];
+    const seen = new Set();
+    const addUrl = (post) => {
+      if (!post || isAwaitingPostedDecision(post)) return;
+      const media = getPrimaryMedia(post);
+      if (media?.url && !seen.has(media.url)) {
+        seen.add(media.url);
+        urls.push(media.url);
+      }
+    };
+    // Preload the next post for every account queue + top upcoming actionable manual posts
+    campaignQueueViews.forEach(({ accountQueues }) => {
+      accountQueues.forEach((group) => addUrl(group.nextPost));
+    });
+    actionableManualPosts.slice(0, 5).forEach(addUrl);
+    return urls.slice(0, 8);
+  }, [campaignQueueViews, actionableManualPosts]);
+  const preloadUrlsKey = preloadMediaUrls.join('|');
+
   useEffect(() => {
-    shareBlobRef.current = null;
-    if (!nextQueuedPost?._id || !nextShareMedia?.url || typeof navigator.share !== 'function' || !window.isSecureContext) {
+    if (!preloadUrlsKey) {
+      shareBlobsRef.current.clear();
       return undefined;
     }
 
+    const activeUrls = preloadUrlsKey.split('|').filter(Boolean);
+    const activeUrlSet = new Set(activeUrls);
+    // Evict blobs no longer in the upcoming preload queue
+    for (const key of shareBlobsRef.current.keys()) {
+      if (!activeUrlSet.has(key)) {
+        shareBlobsRef.current.delete(key);
+      }
+    }
+
     let cancelled = false;
-    fetch(getAssetUrl(nextShareMedia.url))
-      .then((response) => (response.ok ? response.blob() : null))
-      .then((blob) => {
-        if (!cancelled && blob) {
-          shareBlobRef.current = {
-            postId: nextQueuedPost._id,
-            mediaUrl: nextShareMedia.url,
-            blob,
-          };
+    // Start downloading queued videos directly from R2 sequentially so the first/next post gets full bandwidth
+    const preloadQueue = async () => {
+      for (const mediaUrl of activeUrls) {
+        if (cancelled) return;
+        if (shareBlobsRef.current.has(mediaUrl)) continue;
+        try {
+          const response = await fetch(getAssetUrl(mediaUrl));
+          if (!response.ok) continue;
+          const contentType = (response.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('text/html')) continue;
+          const blob = await response.blob();
+          if (!cancelled && blob && blob.size > 0 && !String(blob.type || '').includes('text/html')) {
+            shareBlobsRef.current.set(mediaUrl, blob);
+          }
+        } catch (err) {
+          console.warn('Share preload failed:', mediaUrl, err);
         }
-      })
-      .catch((err) => {
-        console.warn('Share preload failed:', err);
-      });
+      }
+    };
+
+    void preloadQueue();
 
     return () => {
       cancelled = true;
     };
-  }, [nextQueuedPost?._id, nextShareMedia?.url]);
+  }, [preloadUrlsKey]);
 
   return (
     <div 
