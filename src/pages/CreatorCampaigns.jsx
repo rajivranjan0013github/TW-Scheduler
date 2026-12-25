@@ -54,6 +54,7 @@ export const CreatorCampaigns = () => {
   const [openQueueMenuId, setOpenQueueMenuId] = useState(null);
   const [postedToast, setPostedToast] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [preloadState, setPreloadState] = useState({ url: '', status: 'idle', percent: 0 });
   const shareBlobsRef = useRef(new Map());
   const lastDataRefreshAtRef = useRef(0);
   const foregroundRefreshInFlightRef = useRef(false);
@@ -242,9 +243,6 @@ export const CreatorCampaigns = () => {
       return;
     }
 
-    if (post.caption?.trim()) {
-      void handleCopyCaption(post);
-    }
     setSharingPostId(post._id);
 
     try {
@@ -291,11 +289,16 @@ export const CreatorCampaigns = () => {
           try {
             const file = new File([cachedBlob], fileName, { type: cachedBlob.type || 'video/mp4' });
             if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-              await navigator.share({
+              // Call navigator.share FIRST before clipboard/network calls so iOS Safari keeps the user gesture
+              const sharePromise = navigator.share({
                 files: [file],
                 title: fileName,
                 text: post.caption || '',
               });
+              if (post.caption?.trim()) {
+                void copyToClipboard(post.caption.trim()).catch(() => {});
+              }
+              await sharePromise;
               await markPostDownloaded(post);
               return;
             }
@@ -317,6 +320,7 @@ export const CreatorCampaigns = () => {
         }
 
         shareBlobsRef.current.set(media.url, fetchedBlob);
+        setPreloadState({ url: media.url, status: 'ready', percent: 100 });
 
         const file = new File([fetchedBlob], fileName, { type: fetchedBlob.type || 'video/mp4' });
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
@@ -888,40 +892,52 @@ export const CreatorCampaigns = () => {
       return undefined;
     }
 
-    const activeUrls = preloadUrlsKey.split('|').filter(Boolean);
-    const activeUrlSet = new Set(activeUrls);
-    // Evict blobs no longer in the upcoming preload queue
+    // Evict any previously cached videos that are no longer the next video in line
     for (const key of shareBlobsRef.current.keys()) {
-      if (!activeUrlSet.has(key)) {
+      if (key !== preloadUrlsKey) {
         shareBlobsRef.current.delete(key);
       }
     }
 
+    if (shareBlobsRef.current.has(preloadUrlsKey)) {
+      return undefined;
+    }
+
     let cancelled = false;
-    // Start downloading queued videos directly from R2 sequentially so the first/next post gets full bandwidth
-    const preloadQueue = async () => {
-      for (const mediaUrl of activeUrls) {
-        if (cancelled) return;
-        if (shareBlobsRef.current.has(mediaUrl)) continue;
-        try {
-          const response = await fetch(getAssetUrl(mediaUrl));
-          if (!response.ok) continue;
-          const contentType = (response.headers.get('content-type') || '').toLowerCase();
-          if (contentType.includes('text/html')) continue;
-          const blob = await response.blob();
-          if (!cancelled && blob && blob.size > 0 && !String(blob.type || '').includes('text/html')) {
-            shareBlobsRef.current.set(mediaUrl, blob);
-          }
-        } catch (err) {
-          console.warn('Share preload failed:', mediaUrl, err);
-        }
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', getAssetUrl(preloadUrlsKey), true);
+    xhr.responseType = 'blob';
+
+    xhr.onprogress = (event) => {
+      if (cancelled || !event.lengthComputable || event.total <= 0) return;
+      const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+      setPreloadState({ url: preloadUrlsKey, status: 'loading', percent });
+    };
+
+    xhr.onload = () => {
+      if (cancelled) return;
+      const blob = xhr.response;
+      const contentType = String(xhr.getResponseHeader('content-type') || blob?.type || '').toLowerCase();
+      if (xhr.status >= 200 && xhr.status < 300 && blob && blob.size > 0 && !contentType.includes('text/html')) {
+        shareBlobsRef.current.set(preloadUrlsKey, blob);
+        setPreloadState({ url: preloadUrlsKey, status: 'ready', percent: 100 });
+      } else {
+        setPreloadState({ url: preloadUrlsKey, status: 'error', percent: 0 });
       }
     };
 
-    void preloadQueue();
+    xhr.onerror = () => {
+      if (!cancelled) {
+        setPreloadState({ url: preloadUrlsKey, status: 'error', percent: 0 });
+      }
+    };
+
+    setPreloadState({ url: preloadUrlsKey, status: 'loading', percent: 0 });
+    xhr.send();
 
     return () => {
       cancelled = true;
+      xhr.abort();
     };
   }, [preloadUrlsKey]);
 
@@ -1215,23 +1231,46 @@ export const CreatorCampaigns = () => {
                               </div>
                             ) : (
                               <div className="space-y-2">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSharePost(queuePost, postingCooldown)}
-                                  disabled={sharingPostId === queuePost._id || postingCooldown.isLocked}
-                                  className={`inline-flex min-h-[44px] sm:min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-md transition-all ${
-                                    postingCooldown.isLocked
-                                      ? 'border border-white/15 bg-white/5 text-zinc-400 cursor-not-allowed'
-                                      : 'bg-[#7831d6] hover:bg-[#6825bc] text-white shadow-[#7831d6]/25 active:scale-[0.99]'
-                                  } ${sharingPostId === queuePost._id ? 'opacity-70 cursor-wait' : ''}`}
-                                >
-                                  <Share2 className="h-4.5 w-4.5 shrink-0" />
-                                  {sharingPostId === queuePost._id
-                                    ? 'Opening...'
-                                    : postingCooldown.isLocked
-                                      ? postingCooldown.label
-                                      : 'Share Video'}
-                                </button>
+                                {(() => {
+                                  const queueMediaUrl = getPrimaryMedia(queuePost)?.url || '';
+                                  const isPreloadingThis = preloadState.url === queueMediaUrl && preloadState.status === 'loading';
+                                  const isReadyThis = Boolean(queueMediaUrl)
+                                    && preloadState.url === queueMediaUrl
+                                    && preloadState.status === 'ready';
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSharePost(queuePost, postingCooldown)}
+                                      disabled={sharingPostId === queuePost._id || postingCooldown.isLocked}
+                                      className={`relative overflow-hidden inline-flex min-h-[44px] sm:min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-md transition-all ${
+                                        postingCooldown.isLocked
+                                          ? 'border border-white/15 bg-white/5 text-zinc-400 cursor-not-allowed'
+                                          : isPreloadingThis
+                                            ? 'bg-[#7831d6]/55 text-white border border-[#7831d6]/60'
+                                            : 'bg-[#7831d6] hover:bg-[#6825bc] text-white shadow-[#7831d6]/25 active:scale-[0.99]'
+                                      } ${sharingPostId === queuePost._id ? 'opacity-70 cursor-wait' : ''}`}
+                                    >
+                                      {isPreloadingThis && (
+                                        <span
+                                          className="pointer-events-none absolute inset-y-0 left-0 bg-[#7831d6] transition-all duration-150"
+                                          style={{ width: `${preloadState.percent}%` }}
+                                        />
+                                      )}
+                                      <Share2 className="relative z-10 h-4.5 w-4.5 shrink-0" />
+                                      <span className="relative z-10">
+                                        {sharingPostId === queuePost._id
+                                          ? 'Opening...'
+                                          : postingCooldown.isLocked
+                                            ? postingCooldown.label
+                                            : isPreloadingThis
+                                              ? `Preparing video… ${preloadState.percent}%`
+                                              : isReadyThis
+                                                ? 'Share Video (Ready)'
+                                                : 'Share Video'}
+                                      </span>
+                                    </button>
+                                  );
+                                })()}
                               </div>
                             )
                           ) : (
