@@ -880,25 +880,7 @@ export const CreatorCampaigns = () => {
     accountQueues: getAccountQueueGroups(camp),
   }));
 
-  const preloadMediaUrls = useMemo(() => {
-    const urls = [];
-    const seen = new Set();
-    const addUrl = (post) => {
-      if (!post || isAwaitingPostedDecision(post)) return;
-      const media = getPrimaryMedia(post);
-      if (media?.url && !seen.has(media.url)) {
-        seen.add(media.url);
-        urls.push(media.url);
-      }
-    };
-    // Preload the next post for every account queue + top upcoming actionable manual posts
-    campaignQueueViews.forEach(({ accountQueues }) => {
-      accountQueues.forEach((group) => addUrl(group.nextPost));
-    });
-    actionableManualPosts.slice(0, 5).forEach(addUrl);
-    return urls.slice(0, 8);
-  }, [campaignQueueViews, actionableManualPosts]);
-  const preloadUrlsKey = preloadMediaUrls.join('|');
+  const preloadUrlsKey = nextShareMedia?.url || '';
 
   useEffect(() => {
     if (!preloadUrlsKey) {
