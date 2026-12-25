@@ -8,6 +8,13 @@ import { getMediaUrl } from '../utils/mediaUrls';
 import PlatformIcon from '../components/PlatformIcon';
 import { AccountAvatar } from '../components/adminDashboard/DashboardPresentation';
 import { getHandlerPreviewContext, withHandlerPreviewHeaders } from '../utils/handlerPreview';
+import {
+  evictCachedShareFile,
+  getCachedShareFileSync,
+  loadCachedShareFile,
+  pruneCachedShareFiles,
+  putCachedShareFile,
+} from '../utils/videoShareCache';
 
 const getAssetUrl = (url) => getMediaUrl(url, { apiBaseUrl: API_BASE_URL });
 const POST_COOLDOWN_MS = 6 * 60 * 60 * 1000;
@@ -55,7 +62,6 @@ export const CreatorCampaigns = () => {
   const [postedToast, setPostedToast] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [preloadMap, setPreloadMap] = useState({});
-  const shareBlobsRef = useRef(new Map());
   const lastDataRefreshAtRef = useRef(0);
   const foregroundRefreshInFlightRef = useRef(false);
 
@@ -278,24 +284,13 @@ export const CreatorCampaigns = () => {
         return null;
       };
 
-      const buildShareFile = (blob) => {
-        const rawType = String(blob?.type || '').toLowerCase();
-        const isImage = /\.(png|jpe?g|webp|gif)$/i.test(fileName);
-        const safeType = (rawType.startsWith('video/') || rawType.startsWith('image/'))
-          ? rawType
-          : (isImage ? 'image/jpeg' : 'video/mp4');
-        return new File([blob], fileName, { type: safeType });
-      };
-
       const canNativeShare = typeof navigator.share === 'function' && window.isSecureContext;
 
       // 1. If we already have the blob preloaded in memory, invoke navigator.share SYNCHRONOUSLY before any `await`
       //    so iOS/Android Safari preserves the user gesture and opens the Share Sheet directly.
       if (canNativeShare) {
-        const cachedEntry = shareBlobsRef.current.get(media.url) || null;
-        const cachedFile = cachedEntry instanceof File
-          ? cachedEntry
-          : (cachedEntry ? buildShareFile(cachedEntry) : null);
+        const resolvedAssetUrl = getAssetUrl(media.url);
+        const cachedFile = getCachedShareFileSync(resolvedAssetUrl);
 
         if (cachedFile) {
           try {
@@ -347,10 +342,8 @@ export const CreatorCampaigns = () => {
           throw new Error('Could not download the video file. Please try again.');
         }
 
-        shareBlobsRef.current.set(media.url, fetchedBlob);
+        const file = await putCachedShareFile(resolvedAssetUrl, fetchedBlob, fileName);
         setPreloadMap((prev) => ({ ...prev, [media.url]: { status: 'ready', percent: 100 } }));
-
-        const file = buildShareFile(fetchedBlob);
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           try {
             const sharePromise = navigator.share({
@@ -464,6 +457,8 @@ export const CreatorCampaigns = () => {
         throw new Error(data.message || 'Could not mark this post as posted.');
       }
       updatePostInList(data);
+      const postedMediaUrl = post.mediaIds?.[0]?.url ? getAssetUrl(post.mediaIds[0].url) : '';
+      if (postedMediaUrl) void evictCachedShareFile(postedMediaUrl);
       const trackingData = await fetchTodayTracking(headers, { force: true });
       setTodayTracking(trackingData.accounts || {});
       setPostedToast({
@@ -501,6 +496,8 @@ export const CreatorCampaigns = () => {
       if (!response.ok) throw new Error(data.message || 'Could not confirm this post manually.');
 
       updatePostInList(data);
+      const overrideMediaUrl = post.mediaIds?.[0]?.url ? getAssetUrl(post.mediaIds[0].url) : '';
+      if (overrideMediaUrl) void evictCachedShareFile(overrideMediaUrl);
       const headers = withHandlerPreviewHeaders({ Authorization: `Bearer ${token}` });
       const trackingData = await fetchTodayTracking(headers, { force: true });
       setTodayTracking(trackingData.accounts || {});
@@ -948,73 +945,86 @@ export const CreatorCampaigns = () => {
     let cancelled = false;
     let activeXhr = null;
 
-    const downloadOne = (item) => new Promise((resolve) => {
-      if (cancelled || shareBlobsRef.current.has(item.url)) {
-        resolve();
+    const downloadOne = async (item) => {
+      if (cancelled) return;
+      const assetUrl = getAssetUrl(item.url);
+
+      // 1. Check module memory + persistent Cache API disk cache first (0 bytes from R2!)
+      const existingFile = await loadCachedShareFile(assetUrl, item.name);
+      if (cancelled) return;
+      if (existingFile) {
+        setPreloadMap((prev) => ({
+          ...prev,
+          [item.url]: { status: 'ready', percent: 100 },
+        }));
         return;
       }
 
-      const xhr = new XMLHttpRequest();
-      activeXhr = xhr;
-      xhr.open('GET', getAssetUrl(item.url), true);
-      xhr.responseType = 'blob';
+      // 2. Not cached yet: download directly from R2 with live progress and persist to disk
+      await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        activeXhr = xhr;
+        xhr.open('GET', assetUrl, true);
+        xhr.responseType = 'blob';
 
-      setPreloadMap((prev) => ({
-        ...prev,
-        [item.url]: { status: 'loading', percent: 0 },
-      }));
-
-      xhr.onprogress = (event) => {
-        if (cancelled || !event.lengthComputable || event.total <= 0) return;
-        const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
         setPreloadMap((prev) => ({
           ...prev,
-          [item.url]: { status: 'loading', percent },
+          [item.url]: { status: 'loading', percent: 0 },
         }));
-      };
 
-      xhr.onload = () => {
-        if (cancelled) {
+        xhr.onprogress = (event) => {
+          if (cancelled || !event.lengthComputable || event.total <= 0) return;
+          const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+          setPreloadMap((prev) => ({
+            ...prev,
+            [item.url]: { status: 'loading', percent },
+          }));
+        };
+
+        xhr.onload = () => {
+          if (cancelled) {
+            resolve();
+            return;
+          }
+          const blob = xhr.response;
+          const contentType = String(xhr.getResponseHeader('content-type') || blob?.type || '').toLowerCase();
+          if (xhr.status >= 200 && xhr.status < 300 && blob && blob.size > 0 && !contentType.includes('text/html')) {
+            void putCachedShareFile(assetUrl, blob, item.name).finally(() => {
+              if (!cancelled) {
+                setPreloadMap((prev) => ({
+                  ...prev,
+                  [item.url]: { status: 'ready', percent: 100 },
+                }));
+              }
+              resolve();
+            });
+          } else {
+            setPreloadMap((prev) => ({
+              ...prev,
+              [item.url]: { status: 'error', percent: 0 },
+            }));
+            resolve();
+          }
+        };
+
+        xhr.onerror = () => {
+          if (!cancelled) {
+            setPreloadMap((prev) => ({
+              ...prev,
+              [item.url]: { status: 'error', percent: 0 },
+            }));
+          }
           resolve();
-          return;
-        }
-        const blob = xhr.response;
-        const contentType = String(xhr.getResponseHeader('content-type') || blob?.type || '').toLowerCase();
-        if (xhr.status >= 200 && xhr.status < 300 && blob && blob.size > 0 && !contentType.includes('text/html')) {
-          const isImage = /\.(png|jpe?g|webp|gif)$/i.test(item.name);
-          const safeType = (contentType.startsWith('video/') || contentType.startsWith('image/'))
-            ? contentType.split(';')[0].trim()
-            : (isImage ? 'image/jpeg' : 'video/mp4');
-          const prebuiltFile = new File([blob], item.name, { type: safeType });
-          shareBlobsRef.current.set(item.url, prebuiltFile);
-          setPreloadMap((prev) => ({
-            ...prev,
-            [item.url]: { status: 'ready', percent: 100 },
-          }));
-        } else {
-          setPreloadMap((prev) => ({
-            ...prev,
-            [item.url]: { status: 'error', percent: 0 },
-          }));
-        }
-        resolve();
-      };
+        };
 
-      xhr.onerror = () => {
-        if (!cancelled) {
-          setPreloadMap((prev) => ({
-            ...prev,
-            [item.url]: { status: 'error', percent: 0 },
-          }));
-        }
-        resolve();
-      };
-
-      xhr.onabort = () => resolve();
-      xhr.send();
-    });
+        xhr.onabort = () => resolve();
+        xhr.send();
+      });
+    };
 
     const runQueue = async () => {
+      // Automatically delete old videos from memory + disk that are no longer next in any queue
+      await pruneCachedShareFiles(items.map((item) => getAssetUrl(item.url)));
       for (const item of items) {
         if (cancelled) break;
         await downloadOne(item);
