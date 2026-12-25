@@ -11,7 +11,7 @@ import {
   mediaLibraryKeys,
 } from './videoEditorV2/media/mediaLibraryCache';
 import { getMediaUrl } from '../utils/mediaUrls';
-import { generateVideoThumbnailBlob } from '../utils/videoThumbnail';
+import { uploadMediaWithProgress, formatBytes } from '../utils/mediaUpload';
 import LoadingVideoPreview from '../components/LoadingVideoPreview';
 
 const PAGE_SIZE = 18;
@@ -70,88 +70,6 @@ const getMediaFolderName = (item, folders = []) => {
   if (!targetFolderId) return 'Library Root';
   const folder = (folders || []).find((f) => String(f._id) === targetFolderId);
   return folder?.name || 'Folder';
-};
-
-const AiAnalysisProgress = ({ compact = false }) => (
-  <div
-    className={`border border-violet-400/25 bg-[#09090b]/90 shadow-xl shadow-black/30 backdrop-blur-md ${
-      compact ? 'rounded-lg p-2' : 'rounded-xl p-3.5'
-    }`}
-    role="status"
-    aria-label="AI is analyzing this video"
-  >
-    <div className="flex items-center justify-between gap-2">
-      <span className={`inline-flex items-center gap-1.5 rounded-full border border-amber-300/25 bg-gradient-to-r from-amber-400/15 to-violet-500/15 font-bold text-white ${
-        compact ? 'px-2 py-1 text-[8px]' : 'px-2.5 py-1.5 text-[10px]'
-      }`}>
-        <Sparkles className={`text-amber-300 animate-pulse ${compact ? 'h-2.5 w-2.5' : 'h-3.5 w-3.5'}`} />
-        Analyzing video
-      </span>
-      {!compact && (
-        <span className="text-[9px] font-medium text-zinc-500">You can keep working</span>
-      )}
-    </div>
-
-    <div className={compact ? 'mt-2 space-y-1.5' : 'mt-3 space-y-2'}>
-      <div className={`flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.025] ${compact ? 'px-2 py-1.5' : 'px-3 py-2.5'}`}>
-        <span className={`flex min-w-0 items-center gap-1.5 font-semibold text-zinc-200 ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
-          <span className="relative flex h-1.5 w-1.5 shrink-0">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-300 opacity-60" />
-            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-amber-300" />
-          </span>
-          <span className="truncate">Finding reaction tags</span>
-        </span>
-        <span className="flex shrink-0 gap-1" aria-hidden="true">
-          {[0, 1, 2].map((index) => (
-            <span key={index} className={`${compact ? 'h-1.5 w-3' : 'h-2 w-5'} animate-pulse rounded-full bg-zinc-600/80`} />
-          ))}
-        </span>
-      </div>
-
-      <div className={`flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.025] ${compact ? 'px-2 py-1.5' : 'px-3 py-2.5'}`}>
-        <span className={`flex min-w-0 items-center gap-1.5 font-semibold text-zinc-200 ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
-          <Sparkles className={`shrink-0 text-violet-400 animate-pulse ${compact ? 'h-2.5 w-2.5' : 'h-3 w-3'}`} />
-          <span className="truncate">Writing video summary</span>
-        </span>
-        <span className={`${compact ? 'h-1.5 w-10' : 'h-2 w-20'} shrink-0 animate-pulse rounded-full bg-zinc-600/80`} aria-hidden="true" />
-      </div>
-    </div>
-  </div>
-);
-
-const AiProcessingVideoPreview = ({ media }) => {
-  const [failedThumbnailUrl, setFailedThumbnailUrl] = useState('');
-  const thumbnailUrl = media?.thumbnailUrl ? getAssetUrl(media.thumbnailUrl) : '';
-
-  return (
-    <div className="relative aspect-[9/16] w-full overflow-hidden rounded-xl border border-violet-400/25 bg-zinc-950">
-      {thumbnailUrl && failedThumbnailUrl !== thumbnailUrl ? (
-        <img
-          src={thumbnailUrl}
-          alt=""
-          className="h-full w-full object-cover"
-          onError={() => setFailedThumbnailUrl(thumbnailUrl)}
-        />
-      ) : (
-        <LoadingVideoPreview
-          src={getAssetUrl(media?.url)}
-          className="h-full w-full"
-          videoClassName="h-full w-full object-cover"
-          loadingLabel="Loading preview"
-          muted
-          playsInline
-          preload="metadata"
-          crossOrigin="anonymous"
-        />
-      )}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/65 to-transparent px-2.5 pb-2.5 pt-10">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/25 bg-black/65 px-2 py-1 text-[8px] font-bold text-white backdrop-blur-sm">
-          <Sparkles className="h-2.5 w-2.5 animate-pulse text-amber-300" />
-          Analyzing video
-        </span>
-      </div>
-    </div>
-  );
 };
 
 const normalizeTagList = (tags) => {
@@ -554,8 +472,6 @@ export const MediaLibrary = () => {
   const [uploadFolderName, setUploadFolderName] = useState('');
   const [uploadFolderScope, setUploadFolderScope] = useState('campaign');
   const [draggingSlide, setDraggingSlide] = useState(null);
-  const [viewingAiMediaId, setViewingAiMediaId] = useState(null);
-  const [analyzingMediaId, setAnalyzingMediaId] = useState(null);
   const [downloadingMediaId, setDownloadingMediaId] = useState(null);
   const [downloadingSelected, setDownloadingSelected] = useState(false);
   const fileUploadDraftsRef = useRef([]);
@@ -572,14 +488,24 @@ export const MediaLibrary = () => {
   const canSchedule = canUpload;
   const resetUploadProgress = () => setUploadProgress(null);
   const getUploadProgressText = () => {
-    if (!uploadProgress) return 'Uploading to R2...';
+    if (!uploadProgress) return 'Uploading...';
 
     const uploaded = uploadProgress.completed || 0;
     const failed = uploadProgress.failed || 0;
     const active = uploadProgress.active || 0;
     const total = uploadProgress.total || 0;
-    const pieces = [`Uploaded ${uploaded}/${total}`];
-    if (active > 0) pieces.push(`${active} active`);
+    const percent = uploadProgress.percent ?? (total > 0 ? Math.round((uploaded / total) * 100) : 0);
+    const bytesLoaded = uploadProgress.bytesLoaded || 0;
+    const bytesTotal = uploadProgress.bytesTotal || 0;
+
+    const pieces = [`Uploading ${percent}%`];
+    if (bytesTotal > 0) {
+      pieces.push(`${formatBytes(bytesLoaded)} / ${formatBytes(bytesTotal)}`);
+    }
+    if (total > 1) {
+      pieces.push(`${uploaded}/${total} files`);
+    }
+    if (active > 0 && total > 1) pieces.push(`${active} active`);
     if (failed > 0) pieces.push(`${failed} failed`);
     return pieces.join(' • ');
   };
@@ -598,28 +524,6 @@ export const MediaLibrary = () => {
         : current),
     );
   };
-  const updateAiMediaItems = useCallback((updatedItems) => {
-    const updatesById = new Map(
-      (updatedItems || [])
-        .filter((item) => item?._id)
-        .map((item) => [String(item._id), item]),
-    );
-    if (updatesById.size === 0) return;
-
-    const mergeUpdates = (current) => (Array.isArray(current)
-      ? current.map((item) => {
-          const updates = updatesById.get(String(item?._id));
-          return updates ? { ...item, ...updates } : item;
-        })
-      : current);
-
-    setMedia(mergeUpdates);
-    queryClient.setQueriesData(
-      { queryKey: mediaLibraryKeys.allMedia },
-      mergeUpdates,
-    );
-  }, [queryClient]);
-
   const clearCarouselDrafts = () => {
     carouselDrafts.forEach((set) => {
       set.slides.forEach((slide) => URL.revokeObjectURL(slide.previewUrl));
@@ -673,167 +577,57 @@ export const MediaLibrary = () => {
     let completed = 0;
     let failed = 0;
     let active = 0;
-    let shouldAttemptDirectUpload = true;
+    const bytesByIndex = new Array(files.length).fill(0);
+    const totalBytes = files.reduce((sum, f) => sum + (Number(f?.size) || 0), 0);
 
     const updateProgress = (currentFile = '') => {
+      const bytesLoaded = bytesByIndex.reduce((sum, b) => sum + b, 0);
+      const percent = totalBytes > 0
+        ? Math.min(100, Math.round((bytesLoaded / totalBytes) * 100))
+        : (files.length > 0 ? Math.round((completed / files.length) * 100) : 0);
       setUploadProgress({
         total: files.length,
         completed,
         failed,
         active,
         currentFile,
+        bytesLoaded,
+        bytesTotal: totalBytes,
+        percent,
       });
     };
 
     const targetFolderKind = getMediaFolderKind({ folderId }, folders);
     const computedAiMode = targetFolderKind === 'showcase' ? 'app_showcase' : targetFolderKind === 'hook' ? 'reaction' : undefined;
 
-    const uploadViaNode = async (file, caption, uploadOrder) => {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('folderId', folderId);
-      formData.append('tags', '');
-      formData.append('caption', caption);
-      if (computedAiMode) formData.append('aiMode', computedAiMode);
-      if (uploadBatchId) formData.append('uploadBatchId', uploadBatchId);
-      if (uploadBatchCreatedAt) formData.append('uploadBatchCreatedAt', uploadBatchCreatedAt);
-      if (uploadOrder !== undefined) formData.append('uploadOrder', String(uploadOrder));
-      formData.append('socialAccountIds', '');
-      formData.append('campaignId', getActiveCampaignId());
-      formData.append('scope', normalizeScope(scope));
-
-      const response = await fetch(`${API_BASE_URL}/api/media/upload`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${authToken}`
-        },
-        body: formData,
-      });
-
-      if (!response.ok) {
-        throw new Error(await getErrorMessage(response, 'Upload failed.'));
-      }
-      return response.json();
-    };
-
-    const uploadDirectToR2 = async (file, caption, uploadOrder) => {
-      const campaignId = getActiveCampaignId();
-      const contentType = file.type || 'application/octet-stream';
-      const isVideo = typeof contentType === 'string' && contentType.startsWith('video/');
-
-      const [initResponse, thumbBlob] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/media/direct-upload/init`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authToken}`
-          },
-          body: JSON.stringify({
-            campaignId,
-            scope: normalizeScope(scope),
-            folderId,
-            name: file.name,
-            contentType,
-            size: file.size,
-          }),
-        }),
-        isVideo ? generateVideoThumbnailBlob(file).catch(() => null) : Promise.resolve(null),
-      ]);
-
-      if (!initResponse.ok) {
-        throw new Error(await getErrorMessage(initResponse, 'Direct upload is not available.'));
-      }
-
-      const upload = await initResponse.json();
-
-      const uploadPromises = [
-        fetch(upload.uploadUrl, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': contentType,
-          },
-          body: file,
-        }),
-      ];
-
-      let hasUploadedThumbnail = false;
-      if (thumbBlob && upload.thumbnailUploadUrl) {
-        uploadPromises.push(
-          fetch(upload.thumbnailUploadUrl, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'image/jpeg',
-            },
-            body: thumbBlob,
-          }).then((res) => {
-            if (res.ok) hasUploadedThumbnail = true;
-          }).catch(() => {})
-        );
-      }
-
-      const [r2Response] = await Promise.all(uploadPromises);
-
-      if (!r2Response.ok) {
-        throw new Error('Direct upload to R2 failed.');
-      }
-
-      const completeResponse = await fetch(`${API_BASE_URL}/api/media/direct-upload/complete`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`
-        },
-        body: JSON.stringify({
-          campaignId,
-          scope: normalizeScope(scope),
-          folderId,
-          mediaId: upload.mediaId,
-          name: file.name,
-          contentType,
-          size: file.size,
-          storageKey: upload.storageKey,
-          ...(hasUploadedThumbnail && upload.thumbnailStorageKey
-            ? {
-                thumbnailStorageKey: upload.thumbnailStorageKey,
-                thumbnailUrl: upload.thumbnailUrl,
-              }
-            : {}),
-          caption,
-          ...(computedAiMode ? { aiMode: computedAiMode } : {}),
-          ...(uploadBatchId ? { uploadBatchId } : {}),
-          ...(uploadBatchCreatedAt ? { uploadBatchCreatedAt } : {}),
-          ...(uploadOrder !== undefined ? { uploadOrder } : {}),
-          tags: '',
-          socialAccountIds: '',
-        }),
-      });
-
-      if (!completeResponse.ok) {
-        throw new Error(await getErrorMessage(completeResponse, 'Could not save uploaded media.'));
-      }
-      return completeResponse.json();
-    };
-
     updateProgress('');
 
     await runWithConcurrency(files, UPLOAD_CONCURRENCY, async (file, index) => {
       active += 1;
-      updateProgress(`${progressLabel}: ${file.webkitRelativePath || file.name}`);
+      const label = `${progressLabel}: ${file.webkitRelativePath || file.name}`;
+      updateProgress(label);
 
       try {
         const caption = getCaption(file);
         const uploadOrder = getUploadOrder(file, index);
-        if (shouldAttemptDirectUpload) {
-          try {
-            const uploaded = await uploadDirectToR2(file, caption, uploadOrder);
-            uploadedMedia.push({ file, media: uploaded });
-            return;
-          } catch (directError) {
-            shouldAttemptDirectUpload = false;
-            console.warn('Direct R2 upload failed, using Node upload fallback for this batch:', directError.message);
-          }
-        }
-        const uploaded = await uploadViaNode(file, caption, uploadOrder);
+        const uploaded = await uploadMediaWithProgress({
+          file,
+          token: authToken,
+          campaignId: getActiveCampaignId(),
+          scope: normalizeScope(scope),
+          folderId,
+          caption,
+          tags: '',
+          socialAccountIds: '',
+          uploadBatchId,
+          uploadBatchCreatedAt,
+          uploadOrder,
+          onProgress: ({ loaded }) => {
+            bytesByIndex[index] = Math.min(loaded || 0, Number(file?.size) || loaded || 0);
+            updateProgress(label);
+          },
+        });
+        bytesByIndex[index] = Number(file?.size) || bytesByIndex[index];
         uploadedMedia.push({ file, media: uploaded });
       } catch (error) {
         failed += 1;
@@ -1127,95 +921,6 @@ export const MediaLibrary = () => {
       setLoadingMedia(false);
     }
   }, [activeFolderId, fetchMedia]);
-
-  const processingAiMediaIds = media
-    .filter((item) => item.type === 'video' && item.aiStatus === 'processing')
-    .map((item) => String(item._id))
-    .sort()
-    .join(',');
-
-  // Poll only the videos being analyzed. Do not reload or replace the active folder.
-  useEffect(() => {
-    const mediaIds = processingAiMediaIds.split(',').filter(Boolean);
-    if (mediaIds.length === 0) return undefined;
-
-    let cancelled = false;
-    let timeoutId;
-
-    const pollAiStatus = async () => {
-      let shouldContinue = true;
-      try {
-        const updatedItems = await Promise.all(mediaIds.map(async (mediaId) => {
-          const response = await fetch(
-            `${API_BASE_URL}/api/media/${mediaId}/analyze-ai${withCampaignScope()}`,
-            {
-              headers: {
-                'Authorization': `Bearer ${authToken}`,
-              },
-            },
-          );
-          if (!response.ok) {
-            throw new Error(await getErrorMessage(response, 'Failed to refresh AI analysis status.'));
-          }
-          return response.json();
-        }));
-
-        if (cancelled) return;
-        updateAiMediaItems(updatedItems);
-        shouldContinue = updatedItems.some((item) => item.aiStatus === 'processing');
-      } catch (error) {
-        console.error('Failed to refresh AI analysis status:', error);
-      }
-
-      if (!cancelled && shouldContinue) {
-        timeoutId = setTimeout(pollAiStatus, 2500);
-      }
-    };
-
-    timeoutId = setTimeout(pollAiStatus, 2500);
-    return () => {
-      cancelled = true;
-      clearTimeout(timeoutId);
-    };
-  }, [authToken, processingAiMediaIds, updateAiMediaItems]);
-
-  const viewingAiMedia = React.useMemo(() => {
-    if (!viewingAiMediaId) return null;
-    return media.find((m) => m._id === viewingAiMediaId) || null;
-  }, [media, viewingAiMediaId]);
-
-  const handleTriggerAiAnalysis = async (mediaId, e) => {
-    if (e) e.stopPropagation();
-    setAnalyzingMediaId(mediaId);
-    try {
-      const targetMedia = media.find((m) => String(m._id) === String(mediaId));
-      const folderKind = getMediaFolderKind(targetMedia, folders);
-      const mode = folderKind === 'showcase' ? 'app_showcase' : folderKind === 'hook' ? 'reaction' : undefined;
-
-      const response = await fetch(`${API_BASE_URL}/api/media/${mediaId}/analyze-ai`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`
-        },
-        body: JSON.stringify({
-          ...(mode ? { mode } : {}),
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error(await getErrorMessage(response, 'Failed to start AI analysis.'));
-      }
-
-      updateAiMediaItems([{ _id: mediaId, aiStatus: 'processing', aiError: '' }]);
-      setViewingAiMediaId(mediaId);
-    } catch (error) {
-      console.error('Failed to trigger AI analysis:', error);
-      alert(error.message || 'Failed to start AI analysis.');
-    } finally {
-      setAnalyzingMediaId(null);
-    }
-  };
 
   const handleFileUpload = async (e) => {
     const selectedFiles = Array.from(e.target.files || []);
@@ -2255,15 +1960,15 @@ export const MediaLibrary = () => {
               </div>
               {uploadProgress?.total > 0 && (
                 <span className="text-[11px] font-bold text-[#c4b5fd]">
-                  {uploadProgress.completed}/{uploadProgress.total}
+                  {uploadProgress.percent ?? Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%
                 </span>
               )}
             </div>
             {uploadProgress?.total > 0 && (
               <div className="h-1 bg-[#7831d6]/20">
                 <div
-                  className="h-full bg-[#7831d6] transition-all duration-300"
-                  style={{ width: `${Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%` }}
+                  className="h-full bg-[#7831d6] transition-all duration-150"
+                  style={{ width: `${uploadProgress.percent ?? Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%` }}
                 />
               </div>
             )}
@@ -2483,7 +2188,7 @@ export const MediaLibrary = () => {
               {/* Overall progress fraction */}
               {uploadProgress?.total > 0 && (
                 <span className="flex-shrink-0 text-[11px] font-bold text-[#c4b5fd]">
-                  {uploadProgress.completed}/{uploadProgress.total}
+                  {uploadProgress.percent ?? Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%
                 </span>
               )}
             </div>
@@ -2492,8 +2197,8 @@ export const MediaLibrary = () => {
             {uploadProgress?.total > 0 && (
               <div className="h-1 w-full bg-[#7831d6]/20">
                 <div
-                  className="h-full bg-[#7831d6] transition-all duration-300"
-                  style={{ width: `${Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%` }}
+                  className="h-full bg-[#7831d6] transition-all duration-150"
+                  style={{ width: `${uploadProgress.percent ?? Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%` }}
                 />
               </div>
             )}
@@ -3155,11 +2860,6 @@ export const MediaLibrary = () => {
                         <div className={`${canSchedule ? 'left-10' : 'left-2'} absolute top-2 bg-[#0a0a0a]/90 px-2 py-0.5 rounded text-[8px] uppercase font-bold text-white border border-white/[0.08] shadow-sm`}>
                           {item.type}
                         </div>
-                        {item.type === 'video' && item.aiStatus === 'processing' && (
-                          <div className="pointer-events-none absolute inset-x-2 bottom-2 z-[4]">
-                            <AiAnalysisProgress compact />
-                          </div>
-                        )}
                         {normalizeScope(item.scope) === 'global' && (
                           <div className="absolute right-10 top-2 rounded bg-[#7831d6]/20 px-2 py-0.5 text-[8px] font-bold uppercase tracking-wide text-[#c4b5fd] shadow-sm">
                             Global
@@ -3181,7 +2881,7 @@ export const MediaLibrary = () => {
                             <MessageSquareWarning className="h-3.5 w-3.5" />
                           )}
                         </button>
-                        {item.aiStatus !== 'processing' && (item.tags || []).length > 0 && (
+                        {(item.tags || []).length > 0 && (
                           <div className={`absolute ${item.type === 'video' ? 'bottom-2' : 'bottom-7'} left-2 right-2 flex flex-wrap gap-1 pointer-events-none`}>
                             {(item.tags || []).slice(0, 3).map((tag) => (
                               <span
@@ -3201,26 +2901,12 @@ export const MediaLibrary = () => {
                         )}
                       </div>
 
-                      {/* Card Bottom Details / AI Summary */}
+                      {/* Card Bottom Details */}
                       <div className="p-3 bg-[#0c0d10] border-t border-white/[0.06] rounded-b-xl flex flex-col gap-1.5 min-w-0">
                         <div className="flex items-center justify-between gap-1.5 min-w-0">
                           <p className="text-[11px] font-semibold text-zinc-200 truncate m-0 flex-1" title={item.name}>
                             {item.name || (item.type === 'video' ? 'Untitled video' : 'Untitled media')}
                           </p>
-                          {item.type === 'video' && item.aiAnalysis?.summary && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setViewingAiMediaId(item._id);
-                              }}
-                              className="inline-flex items-center gap-1 rounded bg-[#7831d6]/20 hover:bg-[#7831d6]/35 border border-[#7831d6]/35 px-1.5 py-0.5 text-[8px] font-bold text-[#c4b5fd] shrink-0 transition-colors"
-                              title="View AI insights"
-                            >
-                              <Sparkles className="w-2.5 h-2.5 text-violet-300" />
-                              AI
-                            </button>
-                          )}
                         </div>
 
                         {/* Caption snippet or Add Caption button */}
@@ -3253,36 +2939,6 @@ export const MediaLibrary = () => {
                             <MessageSquareWarning className="w-3 h-3 text-amber-400/90 shrink-0" />
                             <span>Add caption</span>
                           </button>
-                        )}
-
-                        {item.type === 'video' && item.aiAnalysis?.summary && (
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            className="group/summary relative rounded-lg bg-white/[0.025] hover:bg-[#7831d6]/10 border border-white/[0.05] hover:border-[#7831d6]/30 p-2 transition-all cursor-pointer text-left"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setViewingAiMediaId(item._id);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.stopPropagation();
-                                setViewingAiMediaId(item._id);
-                              }
-                            }}
-                            title="Click to view full AI insights"
-                          >
-                            <p className="text-[10.5px] text-zinc-400 group-hover/summary:text-zinc-200 leading-snug line-clamp-2 m-0">
-                              {item.aiAnalysis.summary}
-                            </p>
-                          </div>
-                        )}
-
-                        {item.type === 'video' && !item.aiAnalysis?.summary && item.aiStatus === 'processing' && (
-                          <div className="flex items-center gap-1.5 text-[10px] text-amber-300/80">
-                            <Sparkles className="w-2.5 h-2.5 animate-pulse text-amber-300" />
-                            <span className="truncate">Writing AI summary...</span>
-                          </div>
                         )}
                       </div>
 
@@ -3343,35 +2999,6 @@ export const MediaLibrary = () => {
                                   <Tags className="h-3.5 w-3.5 text-[#c4b5fd]" />
                                   <span>Manage tags</span>
                                 </button>
-                              )}
-                              {item.type === 'video' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setOpenMediaMenuId(null);
-                                      setViewingAiMediaId(item._id);
-                                    }}
-                                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-semibold text-white hover:bg-white/10"
-                                  >
-                                    <Sparkles className="h-3.5 w-3.5 text-[#c4b5fd]" />
-                                    <span>AI Video Insights</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setOpenMediaMenuId(null);
-                                      handleTriggerAiAnalysis(item._id, e);
-                                    }}
-                                    disabled={item.aiStatus === 'processing' || analyzingMediaId === item._id}
-                                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-semibold text-white hover:bg-white/10 disabled:opacity-50"
-                                  >
-                                    <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                                    <span>{item.aiStatus === 'processing' ? 'AI Analyzing...' : 'Re-analyze with AI'}</span>
-                                  </button>
-                                </>
                               )}
                               <button
                                 type="button"
@@ -3520,11 +3147,19 @@ export const MediaLibrary = () => {
             </div>
 
             {uploading ? (
-              <div className="px-4 py-6 flex flex-col items-center gap-2 text-center">
+              <div className="px-4 py-6 flex flex-col items-center gap-2 text-center w-full">
                 <div className="w-7 h-7 border-2 border-[#7831d6] border-t-transparent rounded-full animate-spin" />
                 <span className="text-xs font-semibold text-white">{getUploadProgressText()}</span>
                 {uploadProgress?.currentFile && (
                   <span className="max-w-[260px] truncate text-[10px] text-zinc-400">{uploadProgress.currentFile}</span>
+                )}
+                {uploadProgress?.total > 0 && (
+                  <div className="w-full max-w-[240px] h-1.5 rounded-full bg-white/10 overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-[#7831d6] transition-all duration-150"
+                      style={{ width: `${uploadProgress.percent ?? Math.round(((uploadProgress.completed || 0) / uploadProgress.total) * 100)}%` }}
+                    />
+                  </div>
                 )}
               </div>
             ) : (
@@ -3915,401 +3550,6 @@ export const MediaLibrary = () => {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* AI Video Intelligence Modal */}
-      {viewingAiMedia && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 sm:p-6">
-          <div className="bg-[#0a0a0a] border border-white/[0.1] rounded-2xl w-full max-w-5xl text-white shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-            {/* Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.08] bg-zinc-950/60">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-[#7831d6]/20 border border-[#7831d6]/40 flex items-center justify-center flex-shrink-0">
-                  <Sparkles className="w-4 h-4 text-[#c4b5fd]" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2 truncate">
-                    <span>AI Video Intelligence</span>
-                    {viewingAiMedia.aiStatus === 'processing' && (
-                      <span className="text-[10px] bg-purple-950/80 text-purple-300 border border-purple-500/40 px-2 py-0.5 rounded-full font-medium animate-pulse">
-                        Analyzing...
-                      </span>
-                    )}
-                    {viewingAiMedia.aiStatus === 'completed' && (
-                      <span className="text-[10px] bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full font-medium">
-                        Analyzed
-                      </span>
-                    )}
-                  </h3>
-                  <p className="text-[11px] text-zinc-400 truncate max-w-md" title={viewingAiMedia.name}>
-                    {viewingAiMedia.name}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setViewingAiMediaId(null)}
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
-                aria-label="Close AI modal"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Content Body */}
-            <div className="overflow-y-auto p-0 text-xs">
-              <div className="grid min-h-[520px] grid-cols-1 bg-[#08090b] md:grid-cols-[minmax(300px,0.95fr)_minmax(360px,1.05fr)]">
-                {/* Left Column: 9:16 Video Player & AI Summary */}
-                <div className="relative flex flex-col items-center justify-start overflow-y-auto border-b border-white/[0.08] bg-[radial-gradient(circle_at_50%_35%,rgba(120,49,214,0.16),transparent_46%),#0b0c0f] p-5 md:border-b-0 md:border-r md:p-6">
-                  <div className="pointer-events-none absolute inset-0 opacity-25 [background-image:linear-gradient(rgba(255,255,255,0.025)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.025)_1px,transparent_1px)] [background-size:24px_24px]" />
-                  <div className="relative w-full max-w-[280px]">
-                    {/* 9:16 Media Video Player */}
-                    {viewingAiMedia.aiStatus === 'processing' ? (
-                      <AiProcessingVideoPreview media={viewingAiMedia} />
-                    ) : (
-                      <div className="relative aspect-[9/16] w-full overflow-hidden rounded-xl border border-violet-400/25 bg-zinc-950 shadow-2xl">
-                        <LoadingVideoPreview
-                          src={getAssetUrl(viewingAiMedia?.url)}
-                          className="h-full w-full"
-                          videoClassName="h-full w-full object-cover"
-                          controls
-                          playsInline
-                          preload="metadata"
-                          crossOrigin="anonymous"
-                          poster={viewingAiMedia?.thumbnailUrl ? getAssetUrl(viewingAiMedia.thumbnailUrl) : undefined}
-                        />
-                      </div>
-                    )}
-
-                    {/* Below 9:16 Video Player: AI Video Summary */}
-                    {viewingAiMedia.aiAnalysis?.summary ? (
-                      <div className="mt-3.5 w-full rounded-xl border border-violet-400/20 bg-zinc-950/90 p-3.5 text-left shadow-lg">
-                        <div className="flex items-center gap-1.5 mb-1.5 text-[11px] font-bold text-[#c4b5fd]">
-                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                          <span>AI Video Summary</span>
-                        </div>
-                        <p className="text-[11px] text-zinc-300 leading-relaxed m-0">
-                          {viewingAiMedia.aiAnalysis.summary}
-                        </p>
-                      </div>
-                    ) : viewingAiMedia.aiStatus === 'processing' ? (
-                      <div className="mt-3.5 w-full rounded-xl border border-white/[0.06] bg-white/[0.025] p-3 text-left">
-                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
-                          <Sparkles className="w-3 h-3 animate-pulse" />
-                          <span>Gemini is generating summary...</span>
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* Right Column: AI Analysis Report / Skeletons */}
-                <aside className="flex flex-col bg-gradient-to-br from-[#101116] to-[#090a0d] p-6 sm:p-7">
-                  {viewingAiMedia.aiStatus === 'processing' ? (
-                    <>
-                      <div className="flex items-center gap-2.5">
-                        <Sparkles className="h-5 w-5 text-violet-400" />
-                        <h4 className="m-0 text-lg font-bold tracking-tight text-white">AI Insights</h4>
-                      </div>
-
-                      <section className="mt-8">
-                        <div className="flex items-center justify-between gap-3">
-                          <h5 className="m-0 text-[12px] font-bold text-zinc-100">Reaction tags</h5>
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/20 bg-amber-300/10 px-2 py-1 text-[8px] font-bold text-amber-200">
-                            <span className="relative flex h-1.5 w-1.5">
-                              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-300 opacity-60" />
-                              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-amber-300" />
-                            </span>
-                            Finding tags
-                          </span>
-                        </div>
-                        <div className="mt-4 flex flex-wrap gap-2.5" aria-hidden="true">
-                          {[72, 88, 76, 92, 68].map((width, index) => (
-                            <span
-                              key={`${width}-${index}`}
-                              className="h-8 animate-pulse rounded-full border border-white/[0.04] bg-zinc-700/65"
-                              style={{ width: `${width}px`, animationDelay: `${index * 110}ms` }}
-                            />
-                          ))}
-                        </div>
-                      </section>
-
-                      <div className="my-8 h-px bg-white/[0.08]" />
-
-                      <section>
-                        <div className="flex items-center justify-between gap-3">
-                          <h5 className="m-0 text-[12px] font-bold text-zinc-100">Video summary</h5>
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/20 bg-violet-400/10 px-2 py-1 text-[8px] font-bold text-violet-200">
-                            <Sparkles className="h-2.5 w-2.5 animate-pulse" />
-                            Writing summary
-                          </span>
-                        </div>
-                        <div className="mt-5 space-y-3" aria-hidden="true">
-                          {[100, 96, 98, 91, 58].map((width, index) => (
-                            <span
-                              key={`${width}-${index}`}
-                              className="block h-2.5 animate-pulse rounded-full bg-zinc-700/65"
-                              style={{ width: `${width}%`, animationDelay: `${index * 120}ms` }}
-                            />
-                          ))}
-                        </div>
-                      </section>
-
-                      <div className="mt-auto flex items-center gap-2 pt-10 text-[10px] font-medium text-zinc-500">
-                        <span className="h-2 w-2 rounded-full bg-violet-500" />
-                        You can keep editing while AI finishes
-                      </div>
-                    </>
-                  ) : (
-                    <div className="space-y-4">
-                      {viewingAiMedia.aiStatus === 'failed' && (
-                        <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs">
-                          <p className="font-semibold m-0">AI Analysis could not complete</p>
-                          <p className="text-[11px] text-rose-400 mt-1 mb-0">{viewingAiMedia.aiError || 'Error occurred during analysis.'}</p>
-                        </div>
-                      )}
-
-                      {/* Folder Classification Info */}
-                      <div className="p-3 rounded-xl border border-white/[0.08] bg-zinc-950 flex items-center justify-between">
-                        <div>
-                          <span className="text-[10px] uppercase font-bold text-zinc-400">Folder / Placement</span>
-                          <p className="text-xs font-semibold text-white mt-0.5 m-0">
-                            {getMediaFolderName(viewingAiMedia, folders)}
-                          </p>
-                        </div>
-                        {getMediaFolderKind(viewingAiMedia, folders) === 'hook' && (
-                          <span className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600/30 to-purple-600/30 border border-purple-400/40 text-[#c4b5fd] text-xs font-bold flex items-center gap-1.5 shadow-sm">
-                            <Sparkles className="w-3 h-3 text-purple-300" /> Hook (Hooks Folder)
-                          </span>
-                        )}
-                        {getMediaFolderKind(viewingAiMedia, folders) === 'showcase' && (
-                          <span className="px-2.5 py-1 rounded-lg bg-sky-950/80 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1.5 shadow-sm">
-                            <Images className="w-3 h-3 text-sky-400" /> App Showcase (Showcase Folder)
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Dynamic Content: App Showcase Demo vs Creator Hook */}
-                      {(() => {
-                        const folderKind = getMediaFolderKind(viewingAiMedia, folders);
-                        const isShowcase = folderKind === 'showcase'
-                          || viewingAiMedia.aiAnalysis?.appShowcase?.detected
-                          || (Array.isArray(viewingAiMedia.aiAnalysis?.appShowcase?.featuresShown) && viewingAiMedia.aiAnalysis.appShowcase.featuresShown.length > 0)
-                          || (viewingAiMedia.tags || []).some((t) => ['app-showcase', 'showcase', 'promo', 'app showcase'].includes(String(t).toLowerCase()));
-                        const showcaseData = viewingAiMedia.aiAnalysis?.appShowcase || {};
-
-                        if (isShowcase) {
-                          return (
-                            <>
-                              {/* App Showcase Demo & Features */}
-                              <div className="p-3.5 rounded-xl border border-sky-500/30 bg-sky-950/20 space-y-3">
-                                <div className="flex items-center justify-between">
-                                  <h4 className="text-[11px] font-bold text-sky-400 uppercase tracking-wider flex items-center gap-1.5 m-0">
-                                    <Smartphone className="w-3.5 h-3.5 text-sky-400" /> App Showcase & Features
-                                  </h4>
-                                  {showcaseData.confidence && (
-                                    <span className="px-2 py-0.5 rounded text-[10px] bg-sky-950 border border-sky-500/40 text-sky-300 font-bold uppercase tracking-wide">
-                                      {showcaseData.confidence} confidence
-                                    </span>
-                                  )}
-                                </div>
-
-                                {/* Features Shown Badges */}
-                                {Array.isArray(showcaseData.featuresShown) && showcaseData.featuresShown.length > 0 && (
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-zinc-400 block mb-1.5">Visibly Demonstrated Features</span>
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {showcaseData.featuresShown.map((feat, idx) => (
-                                        <span key={idx} className="px-2.5 py-1 rounded-md bg-sky-500/15 border border-sky-400/30 text-sky-200 text-xs font-semibold">
-                                          {feat}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Screen Details */}
-                                {showcaseData.screenDetails && (
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-zinc-400 block mb-1">Demonstrated Screen Flow</span>
-                                    <p className="text-zinc-300 text-[11px] leading-relaxed m-0 bg-black/40 border border-white/[0.06] p-2.5 rounded-lg">
-                                      {showcaseData.screenDetails}
-                                    </p>
-                                  </div>
-                                )}
-
-                                {/* User Flow Steps */}
-                                {Array.isArray(showcaseData.userFlow) && showcaseData.userFlow.length > 0 && (
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-zinc-400 block mb-1.5">User Flow / Actions</span>
-                                    <ol className="space-y-1 pl-4 text-[11px] text-zinc-300 list-decimal m-0">
-                                      {showcaseData.userFlow.map((step, idx) => (
-                                        <li key={idx} className="leading-snug">
-                                          {step}
-                                        </li>
-                                      ))}
-                                    </ol>
-                                  </div>
-                                )}
-
-                                {/* Strongest Moments (Descriptive, No Timestamps) */}
-                                {Array.isArray(showcaseData.strongestMoments) && showcaseData.strongestMoments.length > 0 && (
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-amber-300/90 block mb-1.5 flex items-center gap-1">
-                                      <Sparkles className="w-3 h-3 text-amber-400" /> Key Proof Moments
-                                    </span>
-                                    <ul className="space-y-1 pl-4 text-[11px] text-zinc-300 list-disc m-0">
-                                      {showcaseData.strongestMoments.map((moment, idx) => (
-                                        <li key={idx} className="leading-snug">
-                                          {moment}
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  </div>
-                                )}
-
-                                {/* Suggested Overlays */}
-                                {Array.isArray(showcaseData.suggestedOverlays) && showcaseData.suggestedOverlays.length > 0 && (
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-emerald-400/90 block mb-1.5">Suggested Hook / Overlay Copy</span>
-                                    <div className="space-y-1">
-                                      {showcaseData.suggestedOverlays.map((overlay, idx) => (
-                                        <div key={idx} className="bg-emerald-950/30 border border-emerald-500/20 px-2.5 py-1.5 rounded text-[11px] text-emerald-200 font-medium">
-                                          "{overlay}"
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Feature & Product Tags */}
-                              <div className="p-3.5 rounded-xl border border-white/[0.08] bg-zinc-950">
-                                <div className="flex items-center justify-between mb-2">
-                                  <h4 className="text-[11px] font-bold text-sky-400 uppercase tracking-wider flex items-center gap-1.5 m-0">
-                                    <Tags className="w-3.5 h-3.5 text-sky-400" /> Feature & Product Tags
-                                  </h4>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const current = viewingAiMedia;
-                                      setViewingAiMediaId(null);
-                                      openMediaTagsModal(current);
-                                    }}
-                                    className="text-[10px] text-sky-300 hover:underline"
-                                  >
-                                    Edit tags
-                                  </button>
-                                </div>
-                                {(viewingAiMedia.tags || []).length > 0 ? (
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {(viewingAiMedia.tags || []).map((t) => (
-                                      <span key={t} className="px-2.5 py-0.5 rounded-md bg-sky-950/80 border border-sky-500/30 text-sky-200 text-[11px] font-semibold">
-                                        {t}
-                                      </span>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <p className="text-zinc-500 text-[11px] m-0">No feature tags assigned yet.</p>
-                                )}
-                              </div>
-                            </>
-                          );
-                        }
-
-                        // HOOK / REACTION VIEW (Creator Reaction Clip)
-                        return (
-                          <>
-                            {/* Reaction & Emotion Understanding */}
-                            {(viewingAiMedia.aiAnalysis?.reaction?.primaryEmotion || (viewingAiMedia.tags || []).length > 0) && (
-                              <div className="p-3.5 rounded-xl border border-white/[0.08] bg-zinc-950">
-                                <div className="flex items-center justify-between mb-2">
-                                  <h4 className="text-[11px] font-bold text-violet-400 uppercase tracking-wider flex items-center gap-1.5 m-0">
-                                    <Sparkles className="w-3.5 h-3.5 text-violet-400" /> Reaction / Emotion
-                                  </h4>
-                                  {viewingAiMedia.aiAnalysis?.reaction?.primaryEmotion && (
-                                    <span className="px-2 py-0.5 rounded text-[10px] bg-purple-950 border border-purple-500/40 text-purple-300 font-bold uppercase tracking-wide">
-                                      {viewingAiMedia.aiAnalysis.reaction.primaryEmotion}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="space-y-2 text-xs">
-                                  {viewingAiMedia.aiAnalysis?.reaction?.description && (
-                                    <p className="text-zinc-300 text-[11px] leading-relaxed m-0">
-                                      {viewingAiMedia.aiAnalysis.reaction.description}
-                                    </p>
-                                  )}
-                                  {viewingAiMedia.aiAnalysis?.reaction?.openingDialogue && (
-                                    <div className="bg-black/60 border border-white/[0.06] p-2.5 rounded-lg text-[11px] italic text-zinc-300">
-                                      "{viewingAiMedia.aiAnalysis.reaction.openingDialogue}"
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Reaction Tags */}
-                            <div className="p-3.5 rounded-xl border border-white/[0.08] bg-zinc-950">
-                              <div className="flex items-center justify-between mb-2">
-                                <h4 className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5 m-0">
-                                  <Tags className="w-3.5 h-3.5" /> Reaction Tags
-                                </h4>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const current = viewingAiMedia;
-                                    setViewingAiMediaId(null);
-                                    openMediaTagsModal(current);
-                                  }}
-                                  className="text-[10px] text-[#c4b5fd] hover:underline"
-                                >
-                                  Edit tags
-                                </button>
-                              </div>
-                              {(viewingAiMedia.tags || []).length > 0 ? (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {(viewingAiMedia.tags || []).map((t) => (
-                                    <span key={t} className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white text-[11px] font-semibold">
-                                      {t}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : (
-                                <p className="text-zinc-500 text-[11px] m-0">No tags assigned yet.</p>
-                              )}
-                            </div>
-                          </>
-                        );
-                      })()}
-                    </div>
-                  )}
-                </aside>
-              </div>
-            </div>
-
-            {/* Footer */}
-            {viewingAiMedia.aiStatus !== 'processing' && (
-              <div className="flex items-center justify-between px-5 py-3 border-t border-white/[0.08] bg-zinc-950/60">
-                <button
-                  type="button"
-                  onClick={(e) => handleTriggerAiAnalysis(viewingAiMedia._id, e)}
-                  disabled={analyzingMediaId === viewingAiMedia._id}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-semibold text-white transition-all disabled:opacity-50"
-                >
-                  <Sparkles className={`w-3.5 h-3.5 text-amber-400 ${analyzingMediaId === viewingAiMedia._id ? 'animate-spin' : ''}`} />
-                  <span>Re-analyze with Gemini</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewingAiMediaId(null)}
-                  className="px-4 py-1.5 rounded-lg bg-[#7831d6] hover:bg-[#6825bc] text-xs font-semibold text-white shadow-md transition-colors"
-                >
-                  Done
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}

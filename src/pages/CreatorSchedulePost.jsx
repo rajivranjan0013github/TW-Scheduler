@@ -19,10 +19,12 @@ import {
   Play,
   Send,
   ExternalLink,
+  Download,
 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 import { getHandlerPreviewContext, withHandlerPreviewHeaders } from '../utils/handlerPreview';
 import { getMediaUrl } from '../utils/mediaUrls';
+import { uploadMediaWithProgress, formatBytes } from '../utils/mediaUpload';
 import { useAuth } from '../context/AuthContext';
 import PlatformIcon from '../components/PlatformIcon';
 import { AccountAvatar } from '../components/adminDashboard/DashboardPresentation';
@@ -207,6 +209,10 @@ export const CreatorSchedulePost = () => {
   const [postType, setPostType] = useState(preselected?.type === 'video' ? 'reels' : 'post');
   const [scheduleMode, setScheduleMode] = useState('auto');
   const [submittingStep, setSubmittingStep] = useState('');
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [manualActionPostId, setManualActionPostId] = useState(null);
+  const [manualOverridePostId, setManualOverridePostId] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [statusMessage, setStatusMessage] = useState(null);
   const [showMediaPicker, setShowMediaPicker] = useState(false);
   const [videoModalUrl, setVideoModalUrl] = useState('');
@@ -665,36 +671,19 @@ export const CreatorSchedulePost = () => {
           let mediaId = selectedMediaAsset?._id;
 
           if (!mediaId) {
-            const formData = new FormData();
-            formData.append('file', file);
-            if (targetCampaignId) {
-              formData.append('campaignId', targetCampaignId);
-            } else {
-              formData.append('scope', 'personal');
-            }
-            formData.append('sourceUsage', 'schedule');
-            formData.append('tags', 'creator,schedule,generated');
-            if (effectiveCaption) formData.append('caption', effectiveCaption);
-
-            const uploadHeaders = withHandlerPreviewHeaders({
-              Authorization: `Bearer ${token}`,
+            setUploadProgress({ loaded: 0, total: file.size, percent: 0 });
+            const mediaData = await uploadMediaWithProgress({
+              file,
+              token,
+              campaignId: targetCampaignId || null,
+              scope: targetCampaignId ? 'campaign' : 'personal',
+              sourceUsage: 'schedule',
+              tags: 'creator,schedule,generated',
+              caption: effectiveCaption,
+              onProgress: ({ loaded, total, percent }) => {
+                setUploadProgress({ loaded, total: total || file.size, percent });
+              },
             });
-
-            const uploadQuery = targetCampaignId
-              ? `campaignId=${encodeURIComponent(targetCampaignId)}`
-              : 'scope=personal';
-            const uploadRes = await fetch(`${API_BASE_URL}/api/media/upload?${uploadQuery}`, {
-              method: 'POST',
-              headers: uploadHeaders,
-              body: formData,
-            });
-
-            if (!uploadRes.ok) {
-              const err = await uploadRes.json().catch(() => ({}));
-              throw new Error(err.message || 'Failed to upload media from device.');
-            }
-
-            const mediaData = await uploadRes.json();
             mediaId = mediaData._id;
           }
 
@@ -771,6 +760,11 @@ export const CreatorSchedulePost = () => {
               text: `Publishing now across ${selectedChannels.length} channel${selectedChannels.length > 1 ? 's' : ''}! It will appear live on your profile${selectedChannels.length > 1 ? 's' : ''} shortly.`,
             });
           }
+        } else if (scheduleMode === 'manual') {
+          setStatusMessage({
+            type: 'success',
+            text: `Saved in Manual Mode across ${selectedChannels.length} channel${selectedChannels.length > 1 ? 's' : ''} for ${formatScheduledDate(scheduledDate.toISOString())}. Download or mark it posted from your queue below when ready.`,
+          });
         } else {
           setStatusMessage({
             type: 'success',
@@ -802,6 +796,7 @@ export const CreatorSchedulePost = () => {
       setStatusMessage({ type: 'error', text: err.message || 'An error occurred while scheduling.' });
     } finally {
       setSubmittingStep('');
+      setUploadProgress(null);
     }
   };
 
@@ -865,13 +860,101 @@ export const CreatorSchedulePost = () => {
     });
   }, [scheduledPosts, availableChannels]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleDownloadManualPost = async (post) => {
+    const media = post?.mediaIds?.[0];
+    const mediaUrl = media?.url ? getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL }) : '';
+    if (!mediaUrl) {
+      setStatusMessage({ type: 'error', text: 'No media file is attached to this post.' });
+      return;
+    }
+    setManualActionPostId(post._id);
+    try {
+      if (post.caption?.trim() && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(post.caption.trim()).catch(() => {});
+      }
+      const token = localStorage.getItem('tw_token');
+      const dlRes = await fetch(`${API_BASE_URL}/api/scheduler/${post._id}/downloaded`, {
+        method: 'POST',
+        headers: withHandlerPreviewHeaders({ Authorization: `Bearer ${token}` }),
+      });
+      if (!dlRes.ok) {
+        const err = await dlRes.json().catch(() => ({}));
+        throw new Error(err.message || 'Could not mark post as downloaded.');
+      }
+      const fileName = media?.name || media?.url?.split('/').pop()?.split('?')[0] || 'post-media.mp4';
+      const proxyDownloadUrl = getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true });
+      const link = document.createElement('a');
+      link.href = proxyDownloadUrl;
+      link.download = fileName;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      queryClient.invalidateQueries({ queryKey: ['creator', handlerPreviewUserId, 'scheduled-posts'] });
+      setStatusMessage({
+        type: 'success',
+        text: `Downloaded "${fileName}"${post.caption?.trim() ? ' and copied caption to clipboard' : ''}. Post it on your social app, then click "Mark Posted".`,
+      });
+    } catch (err) {
+      setStatusMessage({ type: 'error', text: err.message || 'Failed to download manual post.' });
+    } finally {
+      setManualActionPostId(null);
+    }
+  };
+
+  const handleMarkManualPosted = async (post, { override = false } = {}) => {
+    setManualActionPostId(post._id);
+    setManualOverridePostId(null);
+    try {
+      const token = localStorage.getItem('tw_token');
+      const endpoint = override
+        ? `${API_BASE_URL}/api/scheduler/${post._id}/manual-posted-override`
+        : `${API_BASE_URL}/api/scheduler/${post._id}/manual-posted`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: withHandlerPreviewHeaders({
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        }),
+        body: override ? undefined : JSON.stringify({ manualPostUrl: '' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 409) {
+          setManualOverridePostId(post._id);
+          setStatusMessage({
+            type: 'error',
+            text: data.message || 'No live post detected yet. Post it first, or use "Confirm Live" to override.',
+          });
+          return;
+        }
+        throw new Error(data.message || 'Could not mark post as posted.');
+      }
+      queryClient.invalidateQueries({ queryKey: ['creator', handlerPreviewUserId, 'scheduled-posts'] });
+      setStatusMessage({
+        type: 'success',
+        text: override ? 'Post confirmed as manually posted.' : 'Manual post verified and marked as posted!',
+      });
+    } catch (err) {
+      setStatusMessage({ type: 'error', text: err.message || 'Failed to mark post as posted.' });
+    } finally {
+      setManualActionPostId(null);
+    }
+  };
+
   const upcomingPosts = useMemo(() => {
-    const nowThreshold = new Date(Date.now() - 60 * 1000);
+    const nowThreshold = new Date(nowMs - 60 * 1000);
     return allQueuePosts.filter((post) => {
       const isPastOrPublished = ['published', 'published_auto', 'posted_manual', 'cancelled'].includes(post.status);
       return !isPastOrPublished && new Date(post.scheduledAt) >= nowThreshold;
     });
-  }, [allQueuePosts]);
+  }, [allQueuePosts, nowMs]);
 
   const scheduledOnlyPosts = useMemo(() => {
     return allQueuePosts.filter((post) => (post.status || 'scheduled') === 'scheduled');
@@ -1449,7 +1532,11 @@ export const CreatorSchedulePost = () => {
             {submittingStep === 'uploading' ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Uploading from device...</span>
+                <span>
+                  {uploadProgress
+                    ? `Uploading ${uploadProgress.percent}% (${formatBytes(uploadProgress.loaded)} / ${formatBytes(uploadProgress.total)})`
+                    : 'Uploading from device...'}
+                </span>
               </>
             ) : submittingStep === 'scheduling' ? (
               <>
@@ -1606,22 +1693,9 @@ export const CreatorSchedulePost = () => {
                               <img
                                 src={thumbUrl}
                                 alt=""
+                                loading="lazy"
                                 className="h-full w-full object-cover transition duration-200 group-hover/thumb:scale-105"
-                                onError={(e) => {
-                                  e.currentTarget.style.display = 'none';
-                                  const fallbackVideo = e.currentTarget.parentElement?.querySelector('video');
-                                  if (fallbackVideo) fallbackVideo.classList.remove('hidden');
-                                }}
                               />
-                              {resolvedMediaUrl && (
-                                <video
-                                  src={`${resolvedMediaUrl}#t=0.001`}
-                                  preload="metadata"
-                                  muted
-                                  playsInline
-                                  className="hidden h-full w-full object-cover"
-                                />
-                              )}
                               <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 group-hover/thumb:bg-black/15 transition">
                                 <div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#7831d6]/90 text-white shadow-md group-hover/thumb:scale-110 transition">
                                   <Play className="h-3 w-3 fill-white ml-0.5" />
@@ -1681,6 +1755,11 @@ export const CreatorSchedulePost = () => {
                         <p className="m-0 text-[11px] text-zinc-400 truncate mt-1">
                           {post.platformSpecifics?.youtube?.title || post.caption || 'No caption'}
                         </p>
+                        {(post.publishError || post.manualVerificationError) && (
+                          <p className="m-0 text-[11px] text-rose-400 mt-1 line-clamp-2">
+                            {post.publishError || post.manualVerificationError}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1708,6 +1787,43 @@ export const CreatorSchedulePost = () => {
                       <span className="text-[11px] text-zinc-400 font-medium whitespace-nowrap">
                         {formatScheduledDate(post.scheduledAt)}
                       </span>
+
+                      {/* Manual Mode Download & Mark Posted Actions */}
+                      {['manual', 'hybrid'].includes(post.scheduleMode || 'auto') && ['manual_ready', 'downloaded'].includes(post.status) && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadManualPost(post)}
+                            disabled={manualActionPostId === post._id}
+                            className="text-xs text-sky-400 hover:text-sky-300 font-medium px-2 py-1 rounded hover:bg-white/5 transition flex items-center gap-1 disabled:opacity-50"
+                            title="Download media & copy caption for manual posting"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span className="hidden sm:inline">Download</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkManualPosted(post)}
+                            disabled={manualActionPostId === post._id}
+                            className="text-xs text-emerald-400 hover:text-emerald-300 font-medium px-2 py-1 rounded hover:bg-white/5 transition flex items-center gap-1 disabled:opacity-50"
+                            title="Verify and mark as manually posted"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span className="hidden sm:inline">Mark Posted</span>
+                          </button>
+                          {manualOverridePostId === post._id && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkManualPosted(post, { override: true })}
+                              disabled={manualActionPostId === post._id}
+                              className="text-xs text-amber-300 hover:text-amber-200 font-semibold px-2 py-1 rounded border border-amber-500/30 bg-amber-500/10 transition disabled:opacity-50"
+                              title="Confirm this post is already live without automatic verification"
+                            >
+                              Confirm Live
+                            </button>
+                          )}
+                        </>
+                      )}
 
                       {/* Watch Video Button */}
                       {resolvedMediaUrl && (

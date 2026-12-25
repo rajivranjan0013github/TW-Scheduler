@@ -1,0 +1,1 @@
+var e=(e,t=``)=>e?e.startsWith(`blob:`)||e.startsWith(`data:`)?e:e.startsWith(`/`)&&t?`${t.replace(/\/+$/,``)}${e}`:e:``,t=(e,t=``)=>e?e.startsWith(`blob:`)||e.includes(`/api/media/proxy`)?e:`${t.replace(/\/+$/,``)}/api/media/proxy?url=${encodeURIComponent(e)}`:``,n=(n,{proxy:r=!1,apiBaseUrl:i=``}={})=>n?r?t(n,i):e(n,i):``;export{n as t};

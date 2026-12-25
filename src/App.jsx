@@ -6,25 +6,6 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import Home from './pages/Home';
 import Login from './pages/Login';
-import CampaignSelector from './pages/CampaignSelector';
-import MediaLibrary from './pages/MediaLibrary';
-import CalendarView from './pages/CalendarView';
-import ScheduleQueue from './pages/ScheduleQueue';
-import QueueManagement from './pages/QueueManagement';
-import CreatorChannels from './pages/CreatorChannels';
-import AdminChannels from './pages/AdminChannels';
-import UnassignedChannels from './pages/UnassignedChannels';
-import PublishedFeed from './pages/PublishedFeed';
-import PostDetails from './pages/PostDetails';
-import Settings from './pages/Settings';
-import AdminUsers from './pages/AdminUsers';
-import AdminDashboard from './pages/AdminDashboard';
-import CreatorAnalytics from './pages/CreatorAnalytics';
-import AdminCampaigns from './pages/AdminCampaigns';
-import AdminFolders from './pages/AdminFolders';
-import AdminFolderDetails from './pages/AdminFolderDetails';
-import AdminAutomations from './pages/AdminAutomations';
-import AdminAutomationEditor from './pages/AdminAutomationEditor';
 import FacebookCallback from './pages/FacebookCallback';
 import GoogleLoginCallback from './pages/GoogleLoginCallback';
 import InstagramCallback from './pages/InstagramCallback';
@@ -32,14 +13,42 @@ import PrivacyPolicy from './pages/PrivacyPolicy';
 import TermsAndConditions from './pages/TermsAndConditions';
 import DataDeletion from './pages/DataDeletion';
 import YoutubeCallback from './pages/YoutubeCallback';
-import { BulkVideoBuilder } from './pages/BulkVideoBuilder';
 import OnboardingScreen from './pages/OnboardingScreen';
-import CreatorCampaigns from './pages/CreatorCampaigns';
-import CreatorSchedulePost from './pages/CreatorSchedulePost';
-import CreatorMedia from './pages/CreatorMedia';
-import CreatorAutomations from './pages/CreatorAutomations';
 
+const CampaignSelector = lazy(() => import('./pages/CampaignSelector'));
+const MediaLibrary = lazy(() => import('./pages/MediaLibrary'));
+const CalendarView = lazy(() => import('./pages/CalendarView'));
+const ScheduleQueue = lazy(() => import('./pages/ScheduleQueue'));
+const QueueManagement = lazy(() => import('./pages/QueueManagement'));
+const CreatorChannels = lazy(() => import('./pages/CreatorChannels'));
+const AdminChannels = lazy(() => import('./pages/AdminChannels'));
+const UnassignedChannels = lazy(() => import('./pages/UnassignedChannels'));
+const PublishedFeed = lazy(() => import('./pages/PublishedFeed'));
+const PostDetails = lazy(() => import('./pages/PostDetails'));
+const Settings = lazy(() => import('./pages/Settings'));
+const AdminUsers = lazy(() => import('./pages/AdminUsers'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const CreatorAnalytics = lazy(() => import('./pages/CreatorAnalytics'));
+const AdminCampaigns = lazy(() => import('./pages/AdminCampaigns'));
+const AdminFolders = lazy(() => import('./pages/AdminFolders'));
+const AdminFolderDetails = lazy(() => import('./pages/AdminFolderDetails'));
+const AdminAutomations = lazy(() => import('./pages/AdminAutomations'));
+const AdminAutomationEditor = lazy(() => import('./pages/AdminAutomationEditor'));
+const BulkVideoBuilder = lazy(() => import('./pages/BulkVideoBuilder').then((m) => ({ default: m.BulkVideoBuilder })));
+const CreatorCampaigns = lazy(() => import('./pages/CreatorCampaigns'));
+const CreatorSchedulePost = lazy(() => import('./pages/CreatorSchedulePost'));
+const CreatorMedia = lazy(() => import('./pages/CreatorMedia'));
+const CreatorAutomations = lazy(() => import('./pages/CreatorAutomations'));
 const VideoEditorV2 = lazy(() => import('./pages/videoEditorV2/VideoEditorV2'));
+
+const PageLoaderFallback = () => (
+  <div className="flex min-h-[50vh] items-center justify-center">
+    <div className="flex items-center gap-2.5 text-xs font-semibold text-zinc-400">
+      <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#7831d6] border-t-transparent" />
+      Loading…
+    </div>
+  </div>
+);
 
 const TimelineEditorFallback = () => (
   <div className="flex h-[100dvh] items-center justify-center bg-black">
@@ -154,7 +163,8 @@ function AuthenticatedShell({ selectedAccounts, setSelectedAccounts }) {
       )}
 
       <main className={`min-w-0 flex-1 overflow-y-auto ${!hideSidebar ? 'mobile-safe-main-padding md:pb-0' : ''}`}>
-        <Routes key={campaignVersion}>
+        <Suspense fallback={<PageLoaderFallback />}>
+          <Routes key={campaignVersion}>
           {isCreator ? (
             <>
               <Route path="/" element={<CreatorCampaigns />} />
@@ -202,7 +212,8 @@ function AuthenticatedShell({ selectedAccounts, setSelectedAccounts }) {
               <Route path="*" element={<Navigate to="/" replace />} />
             </>
           )}
-        </Routes>
+          </Routes>
+        </Suspense>
       </main>
 
       {!hideSidebar && <MobileNav isCreator={isCreator} canViewAdmin={canViewAdmin} />}

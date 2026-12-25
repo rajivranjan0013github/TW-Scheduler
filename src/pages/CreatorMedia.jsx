@@ -19,6 +19,7 @@ import {
 import { API_BASE_URL } from '../config';
 import { getMediaUrl } from '../utils/mediaUrls';
 import { withHandlerPreviewHeaders } from '../utils/handlerPreview';
+import { uploadMediaWithProgress, formatBytes as formatUploadBytes } from '../utils/mediaUpload';
 import LoadingVideoPreview from '../components/LoadingVideoPreview';
 
 const getAssetUrl = (url) => getMediaUrl(url, { apiBaseUrl: API_BASE_URL });
@@ -53,6 +54,7 @@ export const CreatorMedia = () => {
   const [previewMedia, setPreviewMedia] = useState(null);
   const [statusMessage, setStatusMessage] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
 
   const handleVideoHoverStart = (e) => {
@@ -152,44 +154,30 @@ export const CreatorMedia = () => {
 
     try {
       setIsUploading(true);
+      setUploadProgress({ loaded: 0, total: file.size, percent: 0, fileName: file.name });
       setStatusMessage(null);
       const token = localStorage.getItem('tw_token');
 
-      const formData = new FormData();
-      formData.append('file', file);
-      if (activeCampaignId) {
-        formData.append('campaignId', activeCampaignId);
-      } else {
-        formData.append('scope', 'personal');
-      }
-      formData.append('sourceUsage', 'schedule');
-      formData.append('tags', 'creator,schedule,generated');
-
-      const uploadHeaders = withHandlerPreviewHeaders({
-        Authorization: `Bearer ${token}`,
+      await uploadMediaWithProgress({
+        file,
+        token,
+        campaignId: activeCampaignId || null,
+        scope: activeCampaignId ? 'campaign' : 'personal',
+        sourceUsage: 'schedule',
+        tags: 'creator,schedule,generated',
+        onProgress: ({ loaded, total, percent }) => {
+          setUploadProgress({ loaded, total: total || file.size, percent, fileName: file.name });
+        },
       });
 
-      const uploadQuery = activeCampaignId
-        ? `campaignId=${encodeURIComponent(activeCampaignId)}`
-        : 'scope=personal';
-      const res = await fetch(`${API_BASE_URL}/api/media/upload?${uploadQuery}`, {
-        method: 'POST',
-        headers: uploadHeaders,
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.message || 'Upload failed.');
-      }
-
-      setStatusMessage({ type: 'success', text: `Uploaded "${file.name}" to your media library!` });
+      setStatusMessage({ type: 'success', text: `Uploaded "${file.name}" (${formatUploadBytes(file.size)}) to your media library!` });
       queryClient.invalidateQueries({ queryKey: ['creator', 'media', mediaScopeKey] });
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
       setStatusMessage({ type: 'error', text: err.message || 'Failed to upload media.' });
     } finally {
       setIsUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -294,7 +282,11 @@ export const CreatorMedia = () => {
             {isUploading ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Uploading...</span>
+                <span>
+                  {uploadProgress
+                    ? `Uploading ${uploadProgress.percent}% (${formatUploadBytes(uploadProgress.loaded)} / ${formatUploadBytes(uploadProgress.total)})`
+                    : 'Uploading...'}
+                </span>
               </>
             ) : (
               <>
@@ -305,6 +297,25 @@ export const CreatorMedia = () => {
           </label>
         </div>
       </div>
+
+      {isUploading && uploadProgress && (
+        <div className="p-3 rounded-xl border border-[#7831d6]/30 bg-[#7831d6]/10 space-y-2">
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="font-semibold text-[#c4b5fd] truncate">
+              Uploading {uploadProgress.fileName}
+            </span>
+            <span className="font-bold text-[#c4b5fd] shrink-0">
+              {uploadProgress.percent}% • {formatUploadBytes(uploadProgress.loaded)} / {formatUploadBytes(uploadProgress.total)}
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-[#7831d6]/20 overflow-hidden">
+            <div
+              className="h-full bg-[#7831d6] transition-all duration-150"
+              style={{ width: `${uploadProgress.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Status Alerts */}
       {statusMessage && (

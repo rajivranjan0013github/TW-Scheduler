@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Folder, Upload, X, Tag, AlertTriangle, Music, Save, Trash2 } from 'lucide-react';
 import { getActiveCampaignId, withCampaignScope } from '../utils/campaignScope';
 import { getMediaUrl } from '../utils/mediaUrls';
+import { uploadMediaWithProgress } from '../utils/mediaUpload';
 
 const getAssetUrl = (url) => getMediaUrl(url, { apiBaseUrl: API_BASE_URL });
 
@@ -76,31 +77,16 @@ export const AdminFolderDetails = () => {
     setUploading(true);
     setUploadError('');
 
-    const formData = new FormData();
-    formData.append('file', uploadFile);
-    formData.append('folderId', id);
-    formData.append('tags', uploadTags);
-    formData.append('caption', uploadCaption);
-    const folderName = (folder?.name || '').toLowerCase();
-    const folderTags = (folder?.tags || []).map((t) => String(t || '').toLowerCase());
-    const isShowcaseFolder = folderName.includes('showcase') || folderName.includes('promo') || folderName.includes('demo') || folderTags.includes('app-showcase') || folderTags.includes('showcase') || folderTags.includes('promo');
-    const isHookFolder = folderName.includes('hook') || folderTags.includes('hooks') || folderTags.includes('hook');
-    const aiMode = isShowcaseFolder ? 'app_showcase' : isHookFolder ? 'reaction' : undefined;
-    if (aiMode) formData.append('aiMode', aiMode);
-
     try {
-      const response = await fetch(`${API_BASE_URL}/api/media/upload`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('tw_token')}`,
-        },
-        body: formData,
+      await uploadMediaWithProgress({
+        file: uploadFile,
+        token: localStorage.getItem('tw_token'),
+        campaignId: getActiveCampaignId(),
+        folderId: id,
+        tags: uploadTags,
+        caption: uploadCaption,
+        socialAccountIds: selectedAccountIds.join(','),
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.message || 'Failed to upload media asset.');
-      }
 
       await invalidateFolderDetailCaches();
       await fetchFolderDetails({ force: true });

@@ -139,9 +139,9 @@ export const ProductEditorPage = ({
   const token = localStorage.getItem('tw_token');
   const campaignWorkspaceId = resolvedCampaignId || campaignId;
   const activeStepIndex = STEP_ITEMS.findIndex((item) => item.id === activeStep);
-  const completedVideos = showcaseVideos.filter((item) => item.aiStatus === 'completed');
-  const processingVideos = showcaseVideos.filter((item) => !isFinished(item.aiStatus));
-  const allAnalysisFinished = showcaseVideos.length > 0 && processingVideos.length === 0;
+  const completedVideos = [];
+  const processingVideos = [];
+  const allAnalysisFinished = showcaseVideos.length > 0;
 
   useEffect(() => {
     if (!campaignWorkspaceId) return;
@@ -167,25 +167,6 @@ export const ProductEditorPage = ({
       } catch (err) {
         console.warn('Showcase media fetch failed:', err);
       }
-
-      // Fallback to explicit IDs if showcase endpoint returned empty
-      const explicitIds = (form.showcaseMediaIds || []).map(getMediaId).filter(Boolean);
-      if (explicitIds.length > 0) {
-        const results = await Promise.all(explicitIds.map(async (mediaId) => {
-          try {
-            const res = await fetch(
-              `${API_BASE_URL}/api/media/${mediaId}/analyze-ai?campaignId=${encodeURIComponent(campaignWorkspaceId)}`,
-              { headers: { Authorization: `Bearer ${token}` } }
-            );
-            return res.ok ? res.json() : null;
-          } catch {
-            return null;
-          }
-        }));
-        if (!cancelled && results.filter(Boolean).length > 0) {
-          setShowcaseVideos(results.filter(Boolean));
-        }
-      }
     };
 
     void loadShowcaseVideos();
@@ -193,40 +174,13 @@ export const ProductEditorPage = ({
     return () => { cancelled = true; };
   }, [campaignWorkspaceId, token]);
 
-  useEffect(() => {
-    const pendingIds = showcaseVideos
-      .filter((item) => !isFinished(item.aiStatus))
-      .map((item) => getMediaId(item));
-    if (!campaignWorkspaceId || pendingIds.length === 0) return undefined;
-
-    const intervalId = window.setInterval(async () => {
-      const updates = await Promise.all(pendingIds.map(async (mediaId) => {
-        try {
-          const response = await fetch(
-            `${API_BASE_URL}/api/media/${mediaId}/analyze-ai?campaignId=${encodeURIComponent(campaignWorkspaceId)}`,
-            { headers: { Authorization: `Bearer ${token}` } }
-          );
-          return response.ok ? response.json() : null;
-        } catch {
-          return null;
-        }
-      }));
-      const byId = new Map(updates.filter(Boolean).map((item) => [getMediaId(item), item]));
-      if (byId.size > 0) {
-        setShowcaseVideos((current) => current.map((item) => {
-          const updated = byId.get(getMediaId(item));
-          if (!updated) return item;
-          return {
-            ...item,
-            ...updated,
-            localPreviewUrl: item.localPreviewUrl,
-          };
-        }));
+  useEffect(() => () => {
+    showcaseVideos.forEach((item) => {
+      if (item?.localPreviewUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(item.localPreviewUrl);
       }
-    }, 3000);
-
-    return () => window.clearInterval(intervalId);
-  }, [campaignWorkspaceId, showcaseVideos, token]);
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleUrlChange = (url) => {
     const lower = url.toLowerCase();
@@ -332,7 +286,6 @@ export const ProductEditorPage = ({
           const body = new FormData();
           body.append('file', file);
           body.append('tags', 'app-showcase');
-          body.append('aiMode', 'app_showcase');
           if (form.promoFolderId) {
             body.append('folderId', form.promoFolderId);
           }
@@ -348,7 +301,6 @@ export const ProductEditorPage = ({
           if (!response.ok) throw new Error(data.message || `Could not upload ${file.name}.`);
           uploaded.push({
             ...data,
-            aiStatus: 'processing',
             localPreviewUrl: URL.createObjectURL(file),
           });
         } catch (err) {
@@ -377,6 +329,10 @@ export const ProductEditorPage = ({
   };
 
   const removeShowcaseVideo = async (mediaId) => {
+    const removed = showcaseVideos.find((item) => getMediaId(item) === mediaId);
+    if (removed?.localPreviewUrl?.startsWith('blob:')) {
+      URL.revokeObjectURL(removed.localPreviewUrl);
+    }
     const nextVideos = showcaseVideos.filter((item) => getMediaId(item) !== mediaId);
     const nextIds = nextVideos.map((item) => getMediaId(item));
     setShowcaseVideos(nextVideos);
@@ -386,27 +342,6 @@ export const ProductEditorPage = ({
       queryClient?.invalidateQueries({ queryKey: mediaLibraryKeys.root });
     } catch (err) {
       setUploadError(err.message);
-    }
-  };
-
-  const retryAnalysis = async (mediaId) => {
-    setShowcaseVideos((current) => current.map((item) => (
-      getMediaId(item) === mediaId ? { ...item, aiStatus: 'processing', aiError: '' } : item
-    )));
-    const response = await fetch(
-      `${API_BASE_URL}/api/media/${mediaId}/analyze-ai?campaignId=${encodeURIComponent(campaignWorkspaceId)}`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ mode: 'app_showcase' }),
-      }
-    );
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      setUploadError(data.message || 'Could not restart video analysis.');
     }
   };
 
@@ -722,7 +657,6 @@ export const ProductEditorPage = ({
                   </div>
                   <div className="p-3">
                     <p className="m-0 truncate text-xs font-medium text-white">{item.name || 'Showcase video'}</p>
-                    <div className="mt-1.5"><StatusPill status={item.aiStatus || 'processing'} /></div>
                   </div>
                 </div>
               );
@@ -803,7 +737,6 @@ export const ProductEditorPage = ({
           <div className="mt-6 space-y-3">
             {showcaseVideos.map((item, index) => {
               const mediaId = getMediaId(item);
-              const showcase = item.aiAnalysis?.appShowcase || {};
               return (
                 <div key={mediaId} className="rounded-xl border border-white/[0.08] bg-black/30 p-4">
                   <div className="flex items-start justify-between gap-3">
@@ -811,44 +744,7 @@ export const ProductEditorPage = ({
                       <p className="m-0 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">Video {index + 1}</p>
                       <h3 className="m-0 mt-1 truncate text-sm font-medium text-white">{item.name || 'Showcase recording'}</h3>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <StatusPill status={item.aiStatus || 'processing'} />
-                      {item.aiStatus === 'completed' && (
-                        <button
-                          type="button"
-                          onClick={() => retryAnalysis(mediaId)}
-                          className="rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-zinc-400 transition hover:bg-white/10 hover:text-white"
-                          title="Re-analyze video with updated feature extraction"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
                   </div>
-                  {item.aiStatus === 'completed' && (
-                    <div className="mt-3 grid gap-3 md:grid-cols-2">
-                      <div>
-                        <p className="m-0 text-[10px] font-medium uppercase tracking-wider text-zinc-500">AI summary</p>
-                        <p className="m-0 mt-1 text-xs leading-5 text-zinc-300">{item.aiAnalysis?.summary || 'Showcase flow understood.'}</p>
-                      </div>
-                      <div>
-                        <p className="m-0 text-[10px] font-medium uppercase tracking-wider text-zinc-500">Features shown</p>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {(showcase.featuresShown || []).slice(0, 5).map((feature) => (
-                            <span key={feature} className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-1 text-[10px] text-zinc-300">{feature}</span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {item.aiStatus === 'failed' && (
-                    <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-red-500/[0.06] px-3 py-2">
-                      <span className="text-xs text-red-200">{item.aiError || 'This video could not be analyzed.'}</span>
-                      <button type="button" onClick={() => retryAnalysis(mediaId)} className="inline-flex items-center gap-1 text-xs font-medium text-white">
-                        <RefreshCw className="h-3 w-3" /> Retry
-                      </button>
-                    </div>
-                  )}
                 </div>
               );
             })}

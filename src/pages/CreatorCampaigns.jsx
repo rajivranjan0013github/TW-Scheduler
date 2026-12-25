@@ -226,13 +226,19 @@ export const CreatorCampaigns = () => {
 
   const handleSharePost = async (post, cooldown = {}) => {
     if (cooldown.isLocked) {
-      alert(`You can share the next video after ${formatCooldownRemaining(cooldown.remainingMs)}.`);
+      setPostedToast({
+        type: 'pending',
+        message: `You can share the next video after ${formatCooldownRemaining(cooldown.remainingMs)}.`,
+      });
       return;
     }
 
     const media = post.mediaIds?.[0];
     if (!media?.url) {
-      alert('No video is attached to this post.');
+      setPostedToast({
+        type: 'pending',
+        message: 'No video is attached to this post.',
+      });
       return;
     }
 
@@ -242,52 +248,58 @@ export const CreatorCampaigns = () => {
     setSharingPostId(post._id);
 
     try {
-      if (typeof navigator.share !== 'function') {
-        alert('Native sharing is not available in this browser.');
-        return;
-      }
-
       const fileName = getMediaFileName(media);
-      await markPostDownloaded(post);
 
-      if (window.isSecureContext) {
-        try {
-          const cached = shareBlobRef.current;
-          let blob = cached?.postId === post._id && cached?.mediaUrl === media.url
-            ? cached.blob
-            : null;
+      // Must invoke navigator.share synchronously before any `await` so the browser preserves the user gesture
+      if (typeof navigator.share === 'function' && window.isSecureContext) {
+        const cached = shareBlobRef.current;
+        const cachedBlob = cached?.postId === post._id && cached?.mediaUrl === media.url
+          ? cached.blob
+          : null;
 
-          if (!blob) {
-            const response = await fetch(getAssetUrl(media.url));
-            blob = response.ok ? await response.blob() : null;
-          }
-
-          if (blob) {
-            const file = new File([blob], fileName, { type: blob.type || 'video/mp4' });
+        if (cachedBlob) {
+          try {
+            const file = new File([cachedBlob], fileName, { type: cachedBlob.type || 'video/mp4' });
             if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-              await navigator.share({
+              const sharePromise = navigator.share({
                 files: [file],
                 title: fileName,
                 text: post.caption || '',
               });
+              await sharePromise;
+              await markPostDownloaded(post);
               return;
             }
+          } catch (fileShareError) {
+            if (fileShareError.name === 'AbortError') return;
+            console.warn('File share failed, falling back to browser download:', fileShareError);
           }
-        } catch (fileShareError) {
-          if (fileShareError.name === 'AbortError') return;
-          console.warn('File share failed, falling back to URL share:', fileShareError);
         }
       }
 
-      await navigator.share({
-        title: fileName,
-        text: post.caption || '',
-        url: media.url,
+      await markPostDownloaded(post);
+
+      // Fallback: trigger direct file download + show helpful inline toast
+      const downloadUrl = getMediaUrl(media.url, { apiBaseUrl: API_BASE_URL, proxy: true });
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = fileName;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setPostedToast({
+        type: 'marked',
+        message: `Downloading "${fileName}"${post.caption?.trim() ? ' (caption copied)' : ''}. Post it manually, then tap Mark Posted.`,
       });
     } catch (err) {
       if (err.name !== 'AbortError') {
         console.error('Share failed:', err);
-        alert(err.message || 'Could not open the share sheet for this video.');
+        setPostedToast({
+          type: 'pending',
+          message: err.message || 'Could not download or share this video.',
+        });
       }
     } finally {
       setSharingPostId(null);
@@ -296,7 +308,10 @@ export const CreatorCampaigns = () => {
 
   const handleMarkManualPosted = async (post) => {
     if (!isAwaitingPostedDecision(post)) {
-      alert('Share this queued video first. Mark Posted appears after it is downloaded.');
+      setPostedToast({
+        type: 'pending',
+        message: 'Share or download this queued video first. Mark Posted appears after it is downloaded.',
+      });
       return;
     }
 
@@ -348,7 +363,7 @@ export const CreatorCampaigns = () => {
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ]);
     } catch (err) {
-      alert(err.message);
+      setPostedToast({ type: 'pending', message: err.message || 'Could not mark this post as posted.' });
     } finally {
       setMarkingPostId(null);
     }
@@ -384,7 +399,7 @@ export const CreatorCampaigns = () => {
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ]);
     } catch (err) {
-      alert(err.message);
+      setPostedToast({ type: 'pending', message: err.message || 'Could not confirm this post manually.' });
     } finally {
       setMarkingPostId(null);
     }

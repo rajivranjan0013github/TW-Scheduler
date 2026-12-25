@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import { API_BASE_URL } from '../config';
 import { queryClient } from '../lib/queryClient';
 import { clearActiveCampaign } from '../utils/campaignScope';
@@ -214,8 +214,20 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const authValue = useMemo(() => ({
+    user: effectiveUser,
+    token,
+    loading,
+    login,
+    loginWithEmail,
+    logout,
+    updateProfile,
+    deleteAccount,
+    previewContextVersion,
+  }), [effectiveUser, token, loading, previewContextVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
-    <AuthContext.Provider value={{ user: effectiveUser, token, loading, login, loginWithEmail, logout, updateProfile, deleteAccount, previewContextVersion }}>
+    <AuthContext.Provider value={authValue}>
       {children}
     </AuthContext.Provider>
   );

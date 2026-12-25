@@ -492,6 +492,8 @@ export const VideoEditorV2 = () => {
     }), [bulkExportQueue.isRunning, bulkExportQueue.queue.items, bulkExportQueue.rows]);
   const { project, currentTime, isPlaying, selectedClipId } = state;
   const projectRef = useRef(project);
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
   const selectedClip = findClipById(project, selectedClipId);
   const textAiTargetClip = textAiDrawerClipId
     ? findClipById(project, textAiDrawerClipId)
@@ -1026,7 +1028,7 @@ export const VideoEditorV2 = () => {
       ) {
         event.preventDefault();
         const fps = Math.max(1, Number(project.output.fps) || 30);
-        const framePosition = currentTime * fps;
+        const framePosition = currentTimeRef.current * fps;
         const frameIndex = event.key === 'ArrowRight'
           ? Math.floor(framePosition + 0.000001) + 1
           : Math.ceil(framePosition - 0.000001) - 1;
@@ -1043,7 +1045,7 @@ export const VideoEditorV2 = () => {
         if (event.repeat) return;
         if (isRangeInput) target.blur();
         setPlaying(false);
-        dispatch(editorActions.splitClip(selectedClipId, currentTime));
+        dispatch(editorActions.splitClip(selectedClipId, currentTimeRef.current));
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedClipId) {
         event.preventDefault();
         dispatch(rippleDeleteEnabled
@@ -1054,7 +1056,6 @@ export const VideoEditorV2 = () => {
     window.addEventListener('keydown', handleKeyboard);
     return () => window.removeEventListener('keydown', handleKeyboard);
   }, [
-    currentTime,
     isPlaying,
     project.output.fps,
     projectSettingsOpen,
