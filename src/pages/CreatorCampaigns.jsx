@@ -1102,7 +1102,7 @@ export const CreatorCampaigns = () => {
         ) : (
           <div className="space-y-3 md:space-y-4">
             <section className="space-y-5 md:space-y-6">
-              <div className="px-1">
+              <div className="hidden md:block px-1">
                 <h2 className="m-0 text-2xl font-bold tracking-tight text-white">Home</h2>
                 <p className="m-0 mt-1 text-xs text-zinc-400">Scheduled posts & content queue across your channels</p>
               </div>

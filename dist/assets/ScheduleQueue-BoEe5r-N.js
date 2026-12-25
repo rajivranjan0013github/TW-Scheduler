@@ -1,0 +1,1 @@
+import{s as e}from"./query-vendor-DCK0U_Gf.js";import t from"./CalendarView-BAcc-KNA.js";var n=e(),r=({selectedAccounts:e})=>(0,n.jsx)(t,{selectedAccounts:e,composerOnly:!0});export{r as default};

@@ -117,8 +117,8 @@ export const CreatorAutomations = () => {
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6 p-4 lg:p-6">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="hidden md:block">
           <h2 className="m-0 text-2xl font-bold tracking-tight text-white">Automations</h2>
           <p className="m-0 mt-1.5 text-sm text-zinc-400">
             Reply to Instagram, Facebook and YouTube comments, and send DMs automatically.

@@ -247,7 +247,7 @@ export const CreatorAnalytics = () => {
     <div className="min-h-screen bg-[#0c0c0e] text-zinc-100 p-4 sm:p-6 md:p-8 space-y-6 font-sans antialiased">
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+        <div className="hidden md:block">
           <h2 className="text-2xl font-bold tracking-tight text-white m-0">Analytics</h2>
           <p className="text-xs text-zinc-400 mt-1 m-0">
             Track views, published content, and engagement across your connected channels.
