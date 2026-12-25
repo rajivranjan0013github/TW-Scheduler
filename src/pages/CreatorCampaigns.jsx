@@ -278,6 +278,15 @@ export const CreatorCampaigns = () => {
         return null;
       };
 
+      const buildShareFile = (blob) => {
+        const rawType = String(blob?.type || '').toLowerCase();
+        const isImage = /\.(png|jpe?g|webp|gif)$/i.test(fileName);
+        const safeType = (rawType.startsWith('video/') || rawType.startsWith('image/'))
+          ? rawType
+          : (isImage ? 'image/jpeg' : 'video/mp4');
+        return new File([blob], fileName, { type: safeType });
+      };
+
       const canNativeShare = typeof navigator.share === 'function' && window.isSecureContext;
 
       // 1. If we already have the blob preloaded in memory, invoke navigator.share SYNCHRONOUSLY before any `await`
@@ -286,8 +295,8 @@ export const CreatorCampaigns = () => {
         const cachedBlob = shareBlobsRef.current.get(media.url) || null;
 
         if (cachedBlob) {
+          const file = buildShareFile(cachedBlob);
           try {
-            const file = new File([cachedBlob], fileName, { type: cachedBlob.type || 'video/mp4' });
             if (!navigator.canShare || navigator.canShare({ files: [file] })) {
               // Call navigator.share FIRST before clipboard/network calls so iOS Safari keeps the user gesture
               const sharePromise = navigator.share({
@@ -298,15 +307,31 @@ export const CreatorCampaigns = () => {
               if (post.caption?.trim()) {
                 void copyToClipboard(post.caption.trim()).catch(() => {});
               }
-              // Immediately transition the card to Not Posted / Mark as Posted once the Share Sheet opens
               void markPostDownloaded(post).catch(() => {});
               await sharePromise;
               return;
             }
           } catch (fileShareError) {
             if (fileShareError.name === 'AbortError') return;
-            console.warn('Cached file share failed:', fileShareError);
+            // Retry with files-only payload (some iOS Safari versions reject text + files together)
+            try {
+              const retryPromise = navigator.share({ files: [file] });
+              void markPostDownloaded(post).catch(() => {});
+              await retryPromise;
+              return;
+            } catch (retryError) {
+              if (retryError.name === 'AbortError') return;
+              throw retryError;
+            }
           }
+          // If navigator.canShare({ files }) returned false, fall back to URL share
+          await markPostDownloaded(post);
+          await navigator.share({
+            title: fileName,
+            text: post.caption || '',
+            url: getAssetUrl(media.url),
+          });
+          return;
         }
 
         // 2. Blob wasn't ready yet: fetch it from R2, cache it, and attempt the Share Sheet.
@@ -323,7 +348,7 @@ export const CreatorCampaigns = () => {
         shareBlobsRef.current.set(media.url, fetchedBlob);
         setPreloadState({ url: media.url, status: 'ready', percent: 100 });
 
-        const file = new File([fetchedBlob], fileName, { type: fetchedBlob.type || 'video/mp4' });
+        const file = buildShareFile(fetchedBlob);
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           try {
             const sharePromise = navigator.share({
@@ -344,7 +369,7 @@ export const CreatorCampaigns = () => {
             if (shareErr.name === 'NotAllowedError') {
               setPostedToast({
                 type: 'marked',
-                message: `Video ready! Tap Share again to open the Share Sheet.`,
+                message: 'Video ready! Tap Share again to open the Share Sheet.',
               });
               return;
             }
@@ -893,7 +918,6 @@ export const CreatorCampaigns = () => {
 
   useEffect(() => {
     if (!preloadUrlsKey) {
-      shareBlobsRef.current.clear();
       return undefined;
     }
 
