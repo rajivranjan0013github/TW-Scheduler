@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { API_BASE_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
-import { AlertCircle, Calendar, CheckCircle, MoreVertical, Share2, SkipForward, TimerOff, RefreshCw, Zap, X } from 'lucide-react';
+import { AlertCircle, Calendar, CheckCircle, Copy, MoreVertical, Share2, SkipForward, TimerOff, RefreshCw, Zap, X } from 'lucide-react';
 import { getMediaUrl } from '../utils/mediaUrls';
 import PlatformIcon from '../components/PlatformIcon';
 import { AccountAvatar } from '../components/adminDashboard/DashboardPresentation';
@@ -20,6 +20,14 @@ const getAssetUrl = (url) => getMediaUrl(url, { apiBaseUrl: API_BASE_URL });
 const POST_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const HANDLER_DATA_REFRESH_MS = 30 * 60 * 1000;
 const PULL_THRESHOLD = 60;
+
+const copyCaptionWithoutDom = (rawText) => {
+  const text = String(rawText || '').trim();
+  if (!text) return;
+  if (navigator.clipboard && window.isSecureContext) {
+    void navigator.clipboard.writeText(text).catch(() => {});
+  }
+};
 
 const copyToClipboard = (text) => {
   if (navigator.clipboard && window.isSecureContext) {
@@ -301,11 +309,10 @@ export const CreatorCampaigns = () => {
                 title: fileName,
                 text: post.caption || '',
               });
+              // Copy in the same synchronous tap tick using Clipboard API only (no DOM focus hijack)
+              copyCaptionWithoutDom(post.caption);
               void markPostDownloaded(post).catch(() => {});
               await sharePromise;
-              if (post.caption?.trim()) {
-                void copyToClipboard(post.caption.trim()).catch(() => {});
-              }
               return;
             }
           } catch (fileShareError) {
@@ -313,6 +320,7 @@ export const CreatorCampaigns = () => {
             // Retry with files-only payload (some iOS Safari versions reject text + files together)
             try {
               const retryPromise = navigator.share({ files: [cachedFile] });
+              copyCaptionWithoutDom(post.caption);
               void markPostDownloaded(post).catch(() => {});
               await retryPromise;
               return;
@@ -351,9 +359,7 @@ export const CreatorCampaigns = () => {
               title: fileName,
               text: post.caption || '',
             });
-            if (post.caption?.trim()) {
-              void copyToClipboard(post.caption.trim()).catch(() => {});
-            }
+            copyCaptionWithoutDom(post.caption);
             void markPostDownloaded(post).catch(() => {});
             await sharePromise;
             return;
@@ -1348,23 +1354,40 @@ export const CreatorCampaigns = () => {
                                 </div>
                               </div>
                             ) : awaitingPostedDecision ? (
-                              <div className="grid w-full grid-cols-2 gap-2.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleNotPosted(queuePost)}
-                                  className="inline-flex min-h-[42px] sm:min-h-[44px] items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 px-3.5 py-2 text-xs sm:text-sm font-semibold text-rose-300 transition-colors hover:bg-rose-500/25"
-                                >
-                                  Not Posted
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleMarkManualPosted(queuePost)}
-                                  disabled={markingPostId === queuePost._id}
-                                  className="btn-white-solid inline-flex min-h-[42px] sm:min-h-[44px] items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-bold transition-all disabled:opacity-60 shadow-sm"
-                                >
-                                  <CheckCircle className="h-4 w-4" />
-                                  {markingPostId === queuePost._id ? 'Checking...' : 'Mark as Posted'}
-                                </button>
+                              <div className="space-y-2">
+                                <div className="grid w-full grid-cols-2 gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNotPosted(queuePost)}
+                                    className="inline-flex min-h-[42px] sm:min-h-[44px] items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 px-3.5 py-2 text-xs sm:text-sm font-semibold text-rose-300 transition-colors hover:bg-rose-500/25"
+                                  >
+                                    Not Posted
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkManualPosted(queuePost)}
+                                    disabled={markingPostId === queuePost._id}
+                                    className="btn-white-solid inline-flex min-h-[42px] sm:min-h-[44px] items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-bold transition-all disabled:opacity-60 shadow-sm"
+                                  >
+                                    <CheckCircle className="h-4 w-4" />
+                                    {markingPostId === queuePost._id ? 'Checking...' : 'Mark as Posted'}
+                                  </button>
+                                </div>
+                                {queuePost.caption?.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const copied = await handleCopyCaption(queuePost);
+                                      if (copied) {
+                                        setPostedToast({ type: 'marked', message: 'Caption copied!' });
+                                      }
+                                    }}
+                                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                    Copy Caption
+                                  </button>
+                                )}
                               </div>
                             ) : (
                               <div className="space-y-2">
