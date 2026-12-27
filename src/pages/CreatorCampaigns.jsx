@@ -301,14 +301,15 @@ export const CreatorCampaigns = () => {
         if (cachedFile) {
           try {
             if (!navigator.canShare || navigator.canShare({ files: [cachedFile] })) {
+              // Copy caption FIRST (synchronously, no await, no DOM focus change) so iOS Safari
+              // doesn't block clipboard.writeText after navigator.share consumes the gesture.
+              copyCaptionWithoutDom(post.caption);
               // Invoke navigator.share immediately with the pre-built File (zero allocation on tap)
               const sharePromise = navigator.share({
                 files: [cachedFile],
                 title: fileName,
                 text: post.caption || '',
               });
-              // Copy in the same synchronous tap tick using Clipboard API only (no DOM focus hijack)
-              copyCaptionWithoutDom(post.caption);
               void markPostDownloaded(post).catch(() => {});
               await sharePromise;
               return;
@@ -317,8 +318,8 @@ export const CreatorCampaigns = () => {
             if (fileShareError.name === 'AbortError') return;
             // Retry with files-only payload (some iOS Safari versions reject text + files together)
             try {
-              const retryPromise = navigator.share({ files: [cachedFile] });
               copyCaptionWithoutDom(post.caption);
+              const retryPromise = navigator.share({ files: [cachedFile] });
               void markPostDownloaded(post).catch(() => {});
               await retryPromise;
               return;
@@ -352,12 +353,12 @@ export const CreatorCampaigns = () => {
         setPreloadMap((prev) => ({ ...prev, [media.url]: { status: 'ready', percent: 100 } }));
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           try {
+            copyCaptionWithoutDom(post.caption);
             const sharePromise = navigator.share({
               files: [file],
               title: fileName,
               text: post.caption || '',
             });
-            copyCaptionWithoutDom(post.caption);
             void markPostDownloaded(post).catch(() => {});
             await sharePromise;
             return;
