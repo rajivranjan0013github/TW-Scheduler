@@ -17,7 +17,7 @@ import {
 } from '../utils/videoShareCache';
 
 const getAssetUrl = (url) => getMediaUrl(url, { apiBaseUrl: API_BASE_URL });
-const POST_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const MANUAL_POST_EARLY_WINDOW_MS = 15 * 60 * 1000;
 const HANDLER_DATA_REFRESH_MS = 30 * 60 * 1000;
 const PULL_THRESHOLD = 60;
 
@@ -145,24 +145,22 @@ export const CreatorCampaigns = () => {
     return `${minutes}m`;
   };
 
-  const getPostingCooldown = (tracking = {}, manualPostedAt = null, post = null) => {
+  const getPostingCooldown = (post = null) => {
+    if (!post) {
+      return { isLocked: false, remainingMs: 0, label: '' };
+    }
     if (post?.cooldownBypassGrantedAt && !post?.cooldownBypassUsedAt) {
       return { isLocked: false, remainingMs: 0, label: '', isBypassed: true };
     }
-    const trackedPublishedAt = parseDateValue(
-      tracking.lastPublishedAt || tracking.posts?.[0]?.publishedAt
-    );
-    const trackedManualPostedAt = parseDateValue(manualPostedAt);
-    const latestPublishedAt = [trackedPublishedAt, trackedManualPostedAt]
-      .filter(Boolean)
-      .sort((a, b) => b.getTime() - a.getTime())[0] || null;
-    if (!latestPublishedAt) {
+    const scheduledDate = parseDateValue(post?.scheduledAt);
+    if (!scheduledDate) {
       return { isLocked: false, remainingMs: 0, label: '' };
     }
     if (!nowMs) {
       return { isLocked: true, remainingMs: 0, label: 'Checking availability' };
     }
-    const unlocksAt = latestPublishedAt.getTime() + POST_COOLDOWN_MS;
+    // Queue scheduledAt is the single source of truth (unlocks 15 min before scheduled time)
+    const unlocksAt = scheduledDate.getTime() - MANUAL_POST_EARLY_WINDOW_MS;
     const remainingMs = unlocksAt - nowMs;
     if (remainingMs <= 0) {
       return { isLocked: false, remainingMs: 0, label: '' };
@@ -243,7 +241,7 @@ export const CreatorCampaigns = () => {
     if (cooldown.isLocked) {
       setPostedToast({
         type: 'pending',
-        message: `You can share the next video after ${formatCooldownRemaining(cooldown.remainingMs)}.`,
+        message: `This post is scheduled for later. You can share it in ${formatCooldownRemaining(cooldown.remainingMs)}.`,
       });
       return;
     }
@@ -525,7 +523,7 @@ export const CreatorCampaigns = () => {
 
   const handleCooldownBypass = async (post) => {
     const confirmed = window.confirm(
-      'Allow this post to bypass the six-hour cooldown once? The exception will be consumed when the post is shared.'
+      'Allow this post to be shared before its scheduled time? The exception will be consumed when the post is shared.'
     );
     if (!confirmed) return;
 
@@ -1209,8 +1207,7 @@ export const CreatorCampaigns = () => {
                         ...manualPostedToday,
                       ].sort((a, b) => new Date(getPostDisplayPublishedAt(b) || 0) - new Date(getPostDisplayPublishedAt(a) || 0));
 
-                      const latestManualPostedAt = getLatestManualPostedAt(queue.posts);
-                      const postingCooldown = getPostingCooldown(tracking, latestManualPostedAt, queuePost);
+                      const postingCooldown = getPostingCooldown(queuePost);
                       const awaitingPostedDecision = isAwaitingPostedDecision(queuePost);
                       const canConfirmAndContinue = Boolean(queuePost);
                       const canBypassCooldown = queuePost && postingCooldown.isLocked;
