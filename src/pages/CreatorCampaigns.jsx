@@ -290,6 +290,26 @@ export const CreatorCampaigns = () => {
         return null;
       };
 
+      const markDownloadedOptimistically = async (targetPost) => {
+        const previousSnapshot = { ...targetPost };
+        updatePostInList({
+          ...targetPost,
+          manualDownloadedAt: targetPost.manualDownloadedAt || new Date().toISOString(),
+          status: targetPost.status === 'manual_ready' ? 'downloaded' : targetPost.status,
+        });
+        try {
+          return await markPostDownloaded(targetPost);
+        } catch (dlErr) {
+          // Only revert if the server explicitly rejected the transition
+          updatePostInList(previousSnapshot);
+          setPostedToast({
+            type: 'pending',
+            message: dlErr.message || 'Could not update post status after sharing.',
+          });
+          return null;
+        }
+      };
+
       const canNativeShare = typeof navigator.share === 'function' && window.isSecureContext;
 
       // 1. If we already have the blob preloaded in memory, invoke navigator.share SYNCHRONOUSLY before any `await`
@@ -310,7 +330,7 @@ export const CreatorCampaigns = () => {
                 title: fileName,
                 text: post.caption || '',
               });
-              void markPostDownloaded(post).catch(() => {});
+              void markDownloadedOptimistically(post);
               await sharePromise;
               return;
             }
@@ -320,7 +340,7 @@ export const CreatorCampaigns = () => {
             try {
               copyCaptionWithoutDom(post.caption);
               const retryPromise = navigator.share({ files: [cachedFile] });
-              void markPostDownloaded(post).catch(() => {});
+              void markDownloadedOptimistically(post);
               await retryPromise;
               return;
             } catch (retryError) {
@@ -359,7 +379,7 @@ export const CreatorCampaigns = () => {
               title: fileName,
               text: post.caption || '',
             });
-            void markPostDownloaded(post).catch(() => {});
+            void markDownloadedOptimistically(post);
             await sharePromise;
             return;
           } catch (shareErr) {
